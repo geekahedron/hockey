@@ -162,15 +162,36 @@ def score_rows(rows, params=None):
     return out
 
 
+def _method_pick_players(group):
+    """Players eligible for the extra methods' stored picks.
+
+    While the slate is open, that is whoever is still on the Tims list
+    (``available``). After games start, those players are marked
+    unavailable with reason ``game_started``; ones taken off the list
+    earlier have reason ``removed``. A backfill of a graded day has to
+    use the game-started set, or the extra method picks would disappear.
+    """
+    players = group.get("players") or []
+    live = [
+        player for player in players
+        if player.get("available", True) is not False
+    ]
+    if live:
+        return live
+    return [
+        player for player in players
+        if player.get("unavailable_reason") == "game_started"
+    ]
+
+
 def set_method_picks(group):
     """Record each method's pick. The model pick is copied, not recomputed.
 
-    Players no longer on the Tims list (``available`` false) are not eligible.
+    Players no longer on the Tims list (``available`` false because they
+    were removed) are not eligible. After lock, players whose games have
+    started stay eligible.
     """
-    players = [
-        player for player in (group.get("players") or [])
-        if player.get("available", True) is not False
-    ]
+    players = _method_pick_players(group)
     picks = {}
     stored = group.get("pick")
     if stored:
