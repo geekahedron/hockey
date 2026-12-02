@@ -201,7 +201,7 @@ def _fetch_union(docs):
     return rows
 
 
-def _clone_fetcher(getter, raw_dir):
+def _clone_fetcher(getter, raw_dir, log=None):
     from clones import live_features
     from job.clone_attach import CloneError, cache_path, load_cache, save_cache
 
@@ -216,7 +216,11 @@ def _clone_fetcher(getter, raw_dir):
 
     def clone_fetch(date, players):
         try:
-            return live_features.build(date, players, cache, fetch=fetch)
+            rows = live_features.build(
+                date, players, cache, fetch=fetch, raw_dir=raw_dir, log=log
+            )
+            live_features.ensure_current_coverage(rows, date, log=log)
+            return rows
         finally:
             save_cache(path, cache)
 
@@ -252,7 +256,7 @@ def backfill_inputs(publish_dir, getter, raw_dir, log):
                 failed += 1
             else:
                 builder = features.FeatureBuilder(skaters, teams, goalies)
-        clone_fetch = _clone_fetcher(getter, raw_dir)
+        clone_fetch = _clone_fetcher(getter, raw_dir, log=log)
         by_date = {}
         for path in publish_start_paths(publish_dir):
             with open(path) as handle:

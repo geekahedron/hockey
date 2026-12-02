@@ -189,14 +189,19 @@ def score_groups(when, groups, schedule, clone_fetch=None):
         "skipped": skipped,
     }
     if clone_fetch is not None:
+        from clones.live_features import CoverageError
         from job.clone_attach import CloneError, attach_day, players_for_fetch
         try:
             clone_rows = clone_fetch(ds, players_for_fetch(day))
+        except CoverageError:
+            # Model picks stay; do not publish zeroed current-season inputs.
+            clone_rows = None
         except CloneError:
             raise
         except Exception as exc:
             raise ScoreError("clone features failed: %s" % exc)
-        attach_day(day, clone_rows)
+        else:
+            attach_day(day, clone_rows)
     return day
 
 

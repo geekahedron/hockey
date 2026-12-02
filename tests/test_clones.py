@@ -15,6 +15,41 @@ from job.publish import PublishError, assert_public, build_season, publish_day
 from job.run_daily import run
 from job.score import score_groups
 from clones import hch_clone, live_features
+import urllib.parse
+
+
+def _stats_feed(url, pids=None, games=12, goals=3):
+    """Complete, pageable NHL stats/rest document for the test player ids."""
+    if "/score/" in url or "/v1/score/" in url:
+        return {"games": []}
+    if "/stats/rest/" not in url:
+        return {"data": []}
+    pids = list(pids or (1, 2, 3, 4, 5, 7))
+    parsed = urllib.parse.urlparse(url)
+    query = urllib.parse.parse_qs(parsed.query)
+    start = int((query.get("start") or ["0"])[0])
+    limit = int((query.get("limit") or ["100"])[0])
+    if parsed.path.endswith("/team/summary"):
+        rows = [
+            {"gameId": 1, "opponentTeamAbbrev": "SJS", "goalsAgainst": 3},
+            {"gameId": 1, "opponentTeamAbbrev": "EDM", "goalsAgainst": 2},
+        ]
+    else:
+        rows = []
+        for pid in pids:
+            rows.append({
+                "playerId": pid,
+                "gamesPlayed": games,
+                "goals": goals,
+                "shots": 20,
+                "timeOnIcePerGame": 960,
+                "ppGoals": 1,
+                "positionCode": "C",
+                "skaterFullName": "P%d" % pid,
+                "ppTimeOnIce": 120 * games,
+            })
+    return {"total": len(rows), "data": rows[start:start + limit]}
+
 
 
 def _row(pid, goals, games=10, home=1, is_d=0, shots=None):
@@ -216,9 +251,7 @@ def test_backfill_adds_columns_without_rescoring_the_model(tmp_path, monkeypatch
         publish_day(publish, day, as_today=True)
 
         def getter(url):
-            if "/stats/rest/" in url:
-                return {"data": []}
-            return {"games": []}
+            return _stats_feed(url)
 
         code = run([
             "--publish", publish,

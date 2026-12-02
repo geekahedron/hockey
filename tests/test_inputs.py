@@ -14,13 +14,11 @@ from job.publish import assert_public
 from job.run_daily import run
 from job.score import score_groups
 from job.snapshots import record_fingerprint
-from tests.test_clones import _features, _groups, _write_raw
+from tests.test_clones import _features, _groups, _stats_feed, _write_raw
 
 
 def _feed(url):
-    if "/score/" in url:
-        return {"games": []}
-    return {"data": []}
+    return _stats_feed(url)
 
 
 def _none(_url):
@@ -250,7 +248,7 @@ def test_empty_archive_leaves_model_inputs_unrecorded(tmp_path):
     player = saved["groups"][0]["players"][0]
     assert player["probability"]["model"] == 0.2
     assert "model" not in player.get("inputs", {})
-    assert player["inputs"]["estimate"]["cur_gp"] == 0
+    assert player["inputs"]["estimate"]["cur_gp"] == 12
     assert player["position"] == "R"
 
 

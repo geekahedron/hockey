@@ -45,14 +45,22 @@ def load_cache(path):
 
 
 def save_cache(path, cache):
+    """Write previous-season totals. Never replace a key with a shorter copy."""
     if not path:
         return
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
+    existing = load_cache(path)
+    merged = dict(existing)
+    for key, value in (cache or {}).items():
+        previous = existing.get(key)
+        if isinstance(previous, dict) and isinstance(value, dict) and len(value) < len(previous):
+            continue
+        merged[key] = value
     tmp = path + ".tmp"
     with open(tmp, "w") as handle:
-        json.dump(cache, handle)
+        json.dump(merged, handle)
         handle.write("\n")
     os.replace(tmp, path)
 

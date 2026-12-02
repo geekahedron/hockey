@@ -280,10 +280,13 @@ def _needs_grade(day):
     return False
 
 
-def _clone_fetcher(getter, raw_dir):
+def _clone_fetcher(getter, raw_dir, log=None):
     """Return ``fetch(date, players)`` backed by the public NHL stats API.
 
     Previous seasons are cached under the raw directory, which is not published.
+    Current-season pulls are archived under raw/nhl_stats. A short fetch
+    falls back to the newest complete archive and, if coverage is still
+    below 80% during the season, refuses to publish those inputs.
     """
     from clones import live_features
 
@@ -298,7 +301,11 @@ def _clone_fetcher(getter, raw_dir):
 
     def clone_fetch(date, players):
         try:
-            return live_features.build(date, players, cache, fetch=fetch)
+            rows = live_features.build(
+                date, players, cache, fetch=fetch, raw_dir=raw_dir, log=log
+            )
+            live_features.ensure_current_coverage(rows, date, log=log)
+            return rows
         finally:
             save_cache(path, cache)
 
@@ -353,7 +360,7 @@ def backfill_clones(publish_dir, getter, raw_dir, log, start, end):
     """
     from job.clone_attach import attach_day, players_for_fetch
 
-    clone_fetch = _clone_fetcher(getter, raw_dir)
+    clone_fetch = _clone_fetcher(getter, raw_dir, log=log)
     today_date = None
     today_path = os.path.join(publish_dir, "today.json")
     if os.path.exists(today_path):
@@ -502,7 +509,7 @@ def run(argv=None, get_json=None, tims_source=None):
                     when,
                     groups,
                     schedule_map(schedule_payload),
-                    clone_fetch=_clone_fetcher(getter, raw_dir),
+                    clone_fetch=_clone_fetcher(getter, raw_dir, log=log),
                 )
                 observed = stamp_toronto()
                 existing = load_day(publish_dir, when.isoformat())

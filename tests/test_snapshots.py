@@ -8,6 +8,7 @@ from job.grade import apply_grade
 from job.publish import assert_public, publish_day
 from job.run_daily import run
 from job.snapshots import backfill_starts, merge_lists, note_seen, open_slate, record_fingerprint, same_lists
+from tests.test_clones import _stats_feed
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -651,7 +652,7 @@ def _groups(path, drop=()):
 def _feed(final=False, scorers=()):
     def get_json(url):
         if "/stats/rest/" in url:
-            return {"data": []}
+            return _stats_feed(url, pids=(1, 2, 3, 4, 5, 7, 99))
         if not url.endswith("/score/2026-11-14"):
             return {"games": []}
         state = "OFF" if final else "FUT"
