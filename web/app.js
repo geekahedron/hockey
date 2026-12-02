@@ -3129,7 +3129,17 @@
   }
 
   function renderMonthCard(season, selected, viewSeason) {
-    var months = monthsForView(viewSeason, season, selected);
+    var months = monthsForView(viewSeason, season, selected).slice();
+    var phase = (typeof state !== "undefined" && state.phaseFilter) || "combined";
+    if (phase === "regular") {
+      months = months.filter(function (row) {
+        return row.phase !== "playoffs" && row.id !== "playoffs";
+      });
+    } else if (phase === "playoffs") {
+      months = months.filter(function (row) {
+        return row.phase === "playoffs" || row.id === "playoffs";
+      });
+    }
     if (!months.length) return null;
     var body = document.createElement("tbody");
     months.forEach(function (row) {
@@ -3143,7 +3153,7 @@
     });
     return h("div", {class: "month-block"},
       h("h2", {text: "By month \u00b7 " + selected.label}),
-      h("p", {class: "muted small", text: "Correct picks in each calendar month, using the slate date (America/Toronto). Hits are the monthly challenge total. The current month is month-to-date and only graded days are included."}),
+      h("p", {class: "muted small", text: "Correct picks in each Tims monthly period, using the slate date (America/Toronto). The first period starts on opening day and counts with October; regular-season days after March 31 count with March. Playoffs are listed separately. Hits are the monthly challenge total. The current period is month-to-date and only graded days are included."}),
       h("div", {class: "tablewrap"},
         h("table", {class: "data month-table"},
           h("thead", null, h("tr", null,
