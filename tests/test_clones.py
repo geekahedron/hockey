@@ -412,3 +412,51 @@ def test_relabel_keeps_model_results(tmp_path):
     assert season["charts"]["overall"]["series"][0]["label"] == saved["methods"][0]["label"]
     assert season["charts"]["groups"][0]["label"] == "Pick 1"
     assert season["charts"]["overall"]["series"][0]["hits"] == [1.0]
+
+def test_attach_keeps_extra_picks_after_games_have_started():
+    """Graded days mark every player unavailable; backfill must still store picks."""
+    from job.clone_attach import attach_day
+    from job.grade import fill_method_hits
+
+    group = {
+        "id": 1,
+        "status": "graded",
+        "hit": 1.0,
+        "top3_hits": 1,
+        "pick": {"pids": [1], "name": "A", "team": "EDM", "opp": "SJS", "home": 1, "probability": 0.2},
+        "players": [
+            {
+                "pid": 1, "name": "Low", "team": "EDM", "opp": "SJS", "home": 1,
+                "position": "C", "available": False, "unavailable_reason": "game_started",
+                "probability": {"model": 0.2}, "scored": 0, "goals": 0, "pick": True,
+            },
+            {
+                "pid": 2, "name": "High", "team": "EDM", "opp": "SJS", "home": 1,
+                "position": "C", "available": False, "unavailable_reason": "game_started",
+                "probability": {"model": 0.1}, "scored": 1, "goals": 1, "pick": False,
+            },
+            {
+                "pid": 3, "name": "Gone", "team": "EDM", "opp": "SJS", "home": 1,
+                "position": "C", "available": False, "unavailable_reason": "removed",
+                "probability": {"model": 0.4}, "scored": 1, "goals": 1, "pick": False,
+            },
+        ],
+    }
+    day = {"date": "2026-11-21", "status": "graded", "groups": [group], "methods": []}
+    features = [
+        _row(1, goals=2, games=10),
+        _row(2, goals=9, games=10),
+        _row(3, goals=20, games=10),
+    ]
+    attach_day(day, features)
+    picks = group["method_picks"]
+    assert picks["model"]["name"] == "A"
+    assert picks["model"]["hit"] == 1.0
+    # High ranks above Low; Gone was removed from the list and is not eligible.
+    assert picks["hch_style"]["name"] == "High"
+    assert picks["hch_style"]["pids"] == [2]
+    assert picks["ddh_style"]["name"] == "High"
+    assert picks["hch_style"]["hit"] == 1
+    assert picks["ddh_style"]["hit"] == 1
+    assert "Gone" not in picks["hch_style"]["name"]
+    assert "Gone" not in picks["ddh_style"]["name"]
