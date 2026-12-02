@@ -16,9 +16,15 @@ and cron_run.sh excludes seasons/ from rsync --delete.
 Secrets never belong in this tree. assert_public refuses documents that
 carry another site's pick brand, a credential key, or a TIMS_ secret.
 """
+import datetime as dt
 import json
 import os
 import re
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover - Python 3.8 and earlier
+    ZoneInfo = None
 
 _BANNED_SUBSTRINGS = (
     "datadrivenhockey",
@@ -451,7 +457,98 @@ def build_charts(by_method, methods):
     return {"overall": pack(overall_dates, None), "groups": groups}
 
 
-def build_season(days):
+
+_MONTH_NAMES = (
+    "",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def _as_of_date(as_of=None):
+    """Calendar date in America/Toronto, or an explicit as-of date for tests."""
+    if as_of is not None:
+        if isinstance(as_of, dt.datetime):
+            return as_of.date()
+        if isinstance(as_of, dt.date):
+            return as_of
+        return dt.date.fromisoformat(str(as_of)[:10])
+    if ZoneInfo is not None:
+        return dt.datetime.now(ZoneInfo("America/Toronto")).date()
+    return dt.date.today()
+
+
+def months_from_days(out_days, as_of=None):
+    """Roll graded tracker days into calendar months.
+
+    Slate dates are already America/Toronto game days, so the month is
+    the first seven characters of the date. Only days with graded picks
+    count. Hits are correct-pick credits, which is the Tims monthly
+    challenge total (one point per correct pick). The current month,
+    relative to ``as_of`` (default: today in America/Toronto), is marked
+    month-to-date.
+    """
+    today = _as_of_date(as_of)
+    current_id = "%04d-%02d" % (today.year, today.month)
+    buckets = {}
+    order = []
+    for day in out_days or []:
+        if not day.get("picks") or day.get("hits") is None:
+            continue
+        iso = day.get("date") or ""
+        month_id = iso[:7]
+        if len(month_id) != 7 or month_id[4] != "-":
+            continue
+        if month_id not in buckets:
+            year = int(month_id[:4])
+            month = int(month_id[5:7])
+            buckets[month_id] = {
+                "id": month_id,
+                "year": year,
+                "month": month,
+                "label": _MONTH_NAMES[month],
+                "to_date": month_id == current_id,
+                "days": 0,
+                "picks": 0,
+                "hits": 0.0,
+            }
+            order.append(month_id)
+        block = buckets[month_id]
+        block["days"] += 1
+        block["picks"] += int(day["picks"])
+        block["hits"] += day["hits"] or 0
+    months = []
+    for month_id in order:
+        block = buckets[month_id]
+        hits = _round(block["hits"])
+        picks = block["picks"]
+        label = block["label"]
+        months.append({
+            "id": block["id"],
+            "year": block["year"],
+            "month": block["month"],
+            "label": label,
+            "display_label": ("%s (to date)" % label) if block["to_date"] else label,
+            "to_date": block["to_date"],
+            "days": block["days"],
+            "picks": picks,
+            "hits": hits,
+            "hit_rate": _round(hits / picks) if picks else None,
+        })
+    return months
+
+
+def build_season(days, as_of=None):
     """Season tracker. The top-level summary is the model, and ``by_method`` grades each method."""
     season_name = None
     for day in days:
@@ -463,7 +560,12 @@ def build_season(days):
     by_method = {}
     for method in catalog:
         method_summary, method_days = _season_for_method(days, method["id"])
-        by_method[method["id"]] = {"summary": method_summary, "days": method_days}
+        by_method[method["id"]] = {
+            "summary": method_summary,
+            "days": method_days,
+            "months": months_from_days(method_days, as_of),
+        }
+    model_block = by_method.get("model") or {}
     return {
         "schema": 1,
         "season": season_name,
@@ -471,6 +573,7 @@ def build_season(days):
         "methods": catalog,
         "summary": summary,
         "days": out_days,
+        "months": model_block.get("months") or months_from_days(out_days, as_of),
         "by_method": by_method,
         "charts": build_charts(by_method, catalog),
     }
