@@ -6,6 +6,7 @@ import pytest
 
 import features
 from job.run_daily import run
+from tests.test_clones import _stats_feed
 
 CANARY = "canary-secret-value-do-not-leak"
 
@@ -75,7 +76,7 @@ def _groups(path):
 def _feed(final=False, scorers=()):
     def get_json(url):
         if "/stats/rest/" in url:
-            return {"data": []}
+            return _stats_feed(url, pids=(1, 2, 3, 4, 99))
         if not url.endswith("/score/2026-11-14"):
             return {"games": []}
         state = "OFF" if final else "FUT"
