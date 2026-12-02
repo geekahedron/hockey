@@ -257,3 +257,10 @@ button.dialog-close:hover{background:rgba(255,140,26,.12);color:var(--ink)}
   }
   .dialog-card{min-height:100%}
 }
+
+.month-block{margin:16px 0 8px}
+.month-block h2{margin-bottom:4px}
+table.data.month-table th,table.data.month-table td{text-align:right}
+table.data.month-table th:nth-child(1),table.data.month-table td:nth-child(1){text-align:left}
+table.data.month-table td.month-hits{font-weight:700}
+table.data.month-table tbody tr.month-current td{background:rgba(255,140,26,.08)}

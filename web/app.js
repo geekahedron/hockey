@@ -3111,6 +3111,62 @@
     };
   }
 
+
+  function seasonMonthLabel(row) {
+    if (!row) return "\u2014";
+    if (row.display_label) return row.display_label;
+    if (row.to_date) return (row.label || row.id || "Month") + " (to date)";
+    return row.label || row.id || "\u2014";
+  }
+
+  function monthsForView(viewSeason, season, selected) {
+    if (viewSeason && viewSeason.months && viewSeason.months.length) return viewSeason.months;
+    var id = selected && selected.id;
+    if (id && season && season.months && season.months.length && (id === "model" || id === season.method)) {
+      return season.months;
+    }
+    return [];
+  }
+
+  function renderMonthCard(season, selected, viewSeason) {
+    var months = monthsForView(viewSeason, season, selected).slice();
+    var phase = (typeof state !== "undefined" && state.phaseFilter) || "combined";
+    if (phase === "regular") {
+      months = months.filter(function (row) {
+        return row.phase !== "playoffs" && row.id !== "playoffs";
+      });
+    } else if (phase === "playoffs") {
+      months = months.filter(function (row) {
+        return row.phase === "playoffs" || row.id === "playoffs";
+      });
+    }
+    if (!months.length) return null;
+    var body = document.createElement("tbody");
+    months.forEach(function (row) {
+      body.appendChild(h("tr", {class: row.to_date ? "month-current" : null},
+        h("td", {text: seasonMonthLabel(row)}),
+        h("td", {class: "month-hits", text: countText(row.hits)}),
+        h("td", {text: row.days == null ? "\u2014" : String(row.days)}),
+        h("td", {text: row.picks == null ? "\u2014" : String(row.picks)}),
+        h("td", {text: row.hit_rate == null ? "\u2014" : pct(row.hit_rate)})
+      ));
+    });
+    return h("div", {class: "month-block"},
+      h("h2", {text: "By month \u00b7 " + selected.label}),
+      h("p", {class: "muted small", text: "Correct picks in each Tims monthly period, using the slate date (America/Toronto). The first period starts on opening day and counts with October; regular-season days after March 31 count with March. Playoffs are listed separately. Hits are the monthly challenge total. The current period is month-to-date and only graded days are included."}),
+      h("div", {class: "tablewrap"},
+        h("table", {class: "data month-table"},
+          h("thead", null, h("tr", null,
+            h("th", {text: "Month"}),
+            h("th", {text: "Hits"}),
+            h("th", {text: "Days"}),
+            h("th", {text: "Picks"}),
+            h("th", {text: "Hit rate"})
+          )),
+          body))
+    );
+  }
+
   function renderSeason() {
     var view = document.getElementById("view-season");
     clear(view);
@@ -3190,6 +3246,7 @@
         h("div", {class: "stat"}, h("b", {text: pct(statRate(sum.top3_rate, mixedRates.top3_rate))}), h("span", {text: "Top 3 scored"})),
         h("div", {class: "stat"}, h("b", {text: pct(statRate(sum.random_baseline, mixedRates.random_baseline))}), h("span", {text: "Random baseline"}))
       ),
+      renderMonthCard(season, selected, viewSeason),
       season.charts && season.charts.overall
         ? (function () {
             var chart = withoutHiddenCustom(gradeChart(withAggregate(season.charts.overall, null), null));

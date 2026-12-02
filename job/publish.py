@@ -16,9 +16,15 @@ and cron_run.sh excludes seasons/ from rsync --delete.
 Secrets never belong in this tree. assert_public refuses documents that
 carry another site's pick brand, a credential key, or a TIMS_ secret.
 """
+import datetime as dt
 import json
 import os
 import re
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover - Python 3.8 and earlier
+    ZoneInfo = None
 
 _BANNED_SUBSTRINGS = (
     "datadrivenhockey",
@@ -281,6 +287,10 @@ def _season_for_method(days, method_id):
         }
         if day.get("reconstructed"):
             point["reconstructed"] = True
+        phase = day.get("phase") or day.get("season_phase")
+        if phase == "playoff":
+            phase = "playoffs"
+        point["phase"] = "playoffs" if phase == "playoffs" else "regular"
         out_days.append(point)
     summary = {
         "days": sum(1 for d in out_days if d["picks"]),
@@ -451,7 +461,181 @@ def build_charts(by_method, methods):
     return {"overall": pack(overall_dates, None), "groups": groups}
 
 
-def build_season(days):
+
+_MONTH_NAMES = (
+    "",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def _as_of_date(as_of=None):
+    """Calendar date in America/Toronto, or an explicit as-of date for tests."""
+    if as_of is not None:
+        if isinstance(as_of, dt.datetime):
+            return as_of.date()
+        if isinstance(as_of, dt.date):
+            return as_of
+        return dt.date.fromisoformat(str(as_of)[:10])
+    if ZoneInfo is not None:
+        return dt.datetime.now(ZoneInfo("America/Toronto")).date()
+    return dt.date.today()
+
+
+def _short_day(when):
+    """'Sep 29' — English, no leading zero, not locale-dependent."""
+    return "%s %d" % (_MONTH_NAMES[when.month][:3], when.day)
+
+
+def _incl_range(dates):
+    dates = sorted(dates)
+    if not dates:
+        return ""
+    first, last = dates[0], dates[-1]
+    if first == last:
+        return _short_day(first)
+    if first.month == last.month and first.year == last.year:
+        return "%s %d\u2013%d" % (_MONTH_NAMES[first.month][:3], first.day, last.day)
+    return "%s\u2013%s" % (_short_day(first), _short_day(last))
+
+
+def _day_phase(day):
+    phase = day.get("phase") or day.get("season_phase")
+    if phase in ("playoff", "playoffs"):
+        return "playoffs"
+    return "regular"
+
+
+def _opening_year(dates):
+    """Season-start year: August or later is the opening year, else the prior year."""
+    first = min(dates)
+    if first.month >= 8:
+        return first.year
+    return first.year - 1
+
+
+def _period_for_regular(when, open_year):
+    """Tims monthly period for a regular-season slate date.
+
+    The first period runs from opening day through October 31 of
+    ``open_year``. November through February are calendar months.
+    March runs through the end of the regular season, so April
+    regular-season days stay in March.
+    """
+    if when < dt.date(open_year, 11, 1):
+        return open_year, 10, "%04d-10" % open_year
+    if when < dt.date(open_year + 1, 3, 1):
+        return when.year, when.month, "%04d-%02d" % (when.year, when.month)
+    return open_year + 1, 3, "%04d-03" % (open_year + 1)
+
+
+def months_from_days(out_days, as_of=None):
+    """Roll graded tracker days into Tims monthly periods.
+
+    Slate dates are America/Toronto game days. Only days with graded
+    picks count. Hits are correct-pick credits (one point per correct
+    pick). Days before November 1 fold into October, and regular-season
+    days after March 31 fold into March. Playoff days stay in a
+    separate Playoffs row. The current period, relative to ``as_of``
+    (default: today in America/Toronto), is marked month-to-date.
+    """
+    today = _as_of_date(as_of)
+    graded = []
+    for day in out_days or []:
+        if not day.get("picks") or day.get("hits") is None:
+            continue
+        iso = day.get("date") or ""
+        try:
+            when = dt.date.fromisoformat(iso[:10])
+        except ValueError:
+            continue
+        graded.append((when, day))
+    if not graded:
+        return []
+
+    regular_dates = [when for when, day in graded if _day_phase(day) != "playoffs"]
+    open_year = _opening_year(regular_dates or [when for when, _day in graded])
+    last_regular = max(regular_dates) if regular_dates else None
+
+    current_id = "playoffs"
+    if last_regular is not None and today <= last_regular:
+        current_id = _period_for_regular(today, open_year)[2]
+    elif not any(_day_phase(day) == "playoffs" and when <= today for when, day in graded):
+        current_id = _period_for_regular(today, open_year)[2]
+
+    buckets = {}
+    order = []
+    for when, day in graded:
+        if _day_phase(day) == "playoffs":
+            period_id = "playoffs"
+            year, month = None, None
+        else:
+            year, month, period_id = _period_for_regular(when, open_year)
+        if period_id not in buckets:
+            buckets[period_id] = {
+                "id": period_id,
+                "year": year,
+                "month": month,
+                "label": "Playoffs" if period_id == "playoffs" else _MONTH_NAMES[month],
+                "phase": "playoffs" if period_id == "playoffs" else "regular",
+                "to_date": period_id == current_id,
+                "days": 0,
+                "picks": 0,
+                "hits": 0.0,
+                "extra_dates": [],
+            }
+            order.append(period_id)
+        block = buckets[period_id]
+        block["days"] += 1
+        block["picks"] += int(day["picks"])
+        block["hits"] += day["hits"] or 0
+        if period_id != "playoffs" and when.month != month:
+            block["extra_dates"].append(when)
+
+    # Keep playoffs after the regular periods even if a playoff day
+    # appears before a leftover April regular-season day.
+    order = [key for key in order if key != "playoffs"] + (
+        ["playoffs"] if "playoffs" in buckets else []
+    )
+
+    months = []
+    for period_id in order:
+        block = buckets[period_id]
+        hits = _round(block["hits"])
+        picks = block["picks"]
+        label = block["label"]
+        extra = _incl_range(block["extra_dates"])
+        if extra:
+            label = "%s (incl. %s)" % (label, extra)
+        display = ("%s (to date)" % label) if block["to_date"] else label
+        months.append({
+            "id": block["id"],
+            "year": block["year"],
+            "month": block["month"],
+            "label": label,
+            "display_label": display,
+            "to_date": block["to_date"],
+            "phase": block["phase"],
+            "days": block["days"],
+            "picks": picks,
+            "hits": hits,
+            "hit_rate": _round(hits / picks) if picks else None,
+        })
+    return months
+
+
+
+def build_season(days, as_of=None):
     """Season tracker. The top-level summary is the model, and ``by_method`` grades each method."""
     season_name = None
     for day in days:
@@ -463,7 +647,12 @@ def build_season(days):
     by_method = {}
     for method in catalog:
         method_summary, method_days = _season_for_method(days, method["id"])
-        by_method[method["id"]] = {"summary": method_summary, "days": method_days}
+        by_method[method["id"]] = {
+            "summary": method_summary,
+            "days": method_days,
+            "months": months_from_days(method_days, as_of),
+        }
+    model_block = by_method.get("model") or {}
     return {
         "schema": 1,
         "season": season_name,
@@ -471,6 +660,7 @@ def build_season(days):
         "methods": catalog,
         "summary": summary,
         "days": out_days,
+        "months": model_block.get("months") or months_from_days(out_days, as_of),
         "by_method": by_method,
         "charts": build_charts(by_method, catalog),
     }
