@@ -11,7 +11,11 @@ TimsGroupsSource reads the three daily sets from the RBI GraphQL gateway
 (query HockeyPlayers). Credentials come only from the file named by
 TIMS_ENV, outside the repo and the web root. A refreshed Cognito refresh
 token is written back to that same file. Players are matched to NHL ids
-by team abbreviation and jersey number.
+by team abbreviation and jersey number on the current NHL roster. If a
+player is missing from that roster (a call-up sent to the AHL, for
+example), the matcher falls back to the NHL player search and landing
+records and accepts a unique name, team, and jersey match. It still
+fails loudly when no unique match exists.
 
 This module never submits a pick. It does not start a magic-link sign-in.
 If the refresh token is rejected, fetch raises and the caller leaves the
@@ -23,6 +27,7 @@ import os
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import quote
 
 try:
     from zoneinfo import ZoneInfo
@@ -44,6 +49,10 @@ _REQUIRED_KEYS = ("TIMS_CLIENT_ID", "TIMS_REFRESH_TOKEN", "TIMS_COGNITO_ID")
 _TIMS_TO_NHL = {"NJ": "NJD", "TB": "TBL", "SJ": "SJS", "LA": "LAK"}
 # Names that must never be the GraphQL operation. Checked before any send.
 _WRITE_OPERATIONS = ("SubmitHockeyPicks", "UpdateHockeyUser", "UpdateHockeyReminders")
+PLAYER_SEARCH_URL = (
+    "https://search.d3.nhle.com/api/v1/search/player?culture=en-us&q=%s&limit=20"
+)
+PLAYER_LANDING_URL = "https://api-web.nhle.com/v1/player/%s/landing"
 
 
 class GroupsSourceError(Exception):
@@ -334,6 +343,89 @@ def _roster_map(tims_abbrs, roster_get):
     return found
 
 
+def _norm_name(name):
+    return " ".join((name or "").casefold().split())
+
+
+def _record_name(record):
+    """Full name from an NHL search or landing payload."""
+    if not isinstance(record, dict):
+        return ""
+    if record.get("name"):
+        return str(record["name"])
+    first = record.get("firstName") or ""
+    last = record.get("lastName") or ""
+    if isinstance(first, dict):
+        first = first.get("default") or ""
+    if isinstance(last, dict):
+        last = last.get("default") or ""
+    return ("%s %s" % (first, last)).strip()
+
+
+def _record_teams(record):
+    teams = []
+    if not isinstance(record, dict):
+        return teams
+    for key in ("teamAbbrev", "lastTeamAbbrev", "currentTeamAbbrev"):
+        value = record.get(key)
+        if value:
+            teams.append(str(value).upper())
+    return teams
+
+
+def _team_matches(record, nhl_abbr):
+    if not nhl_abbr:
+        return False
+    return str(nhl_abbr).upper() in _record_teams(record)
+
+
+def _safe_get(http_get, url):
+    try:
+        return http_get(url)
+    except Exception:
+        return None
+
+
+def _search_player_id(name, nhl_abbr, number, http_get):
+    """Unique NHL id from search/landing when name, team, and jersey all match."""
+    if not name or not nhl_abbr or number is None:
+        return None
+    payload = _safe_get(http_get, PLAYER_SEARCH_URL % quote(name))
+    rows = payload if isinstance(payload, list) else None
+    if rows is None and isinstance(payload, dict):
+        rows = payload.get("data") or payload.get("players")
+    if not isinstance(rows, list):
+        return None
+    pids = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if _norm_name(_record_name(row)) != _norm_name(name):
+            continue
+        pid = row.get("playerId") or row.get("id")
+        if pid is None:
+            continue
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            continue
+        if _team_matches(row, nhl_abbr) and _jersey(row.get("sweaterNumber")) == number:
+            pids.append(pid)
+            continue
+        landing = _safe_get(http_get, PLAYER_LANDING_URL % pid)
+        if not isinstance(landing, dict):
+            continue
+        landing_name = _record_name(landing)
+        if landing_name and _norm_name(landing_name) != _norm_name(name):
+            continue
+        if _team_matches(landing, nhl_abbr) and _jersey(landing.get("sweaterNumber")) == number:
+            pids.append(pid)
+    unique = list(dict.fromkeys(pids))
+    if len(unique) == 1:
+        return unique[0]
+    return None
+
+
 def _set_players(raw_set):
     if isinstance(raw_set, dict):
         return raw_set.get("players") or []
@@ -349,7 +441,7 @@ def _all_three_groups_empty(sets):
     return all(not _set_players(raw) for raw in sets)
 
 
-def hockey_players_to_groups(data, roster_get, date):
+def hockey_players_to_groups(data, roster_get, date, fallbacks=None):
     """Map a HockeyPlayers data object to the scorer's normalized document."""
     wanted = _as_date(date)
     index, dates = _game_index(data.get("games"))
@@ -396,9 +488,20 @@ def hockey_players_to_groups(data, roster_get, date):
                 continue
             team, opponent, home, tims_abbr = placed
             pid = roster.get((tims_abbr, number))
+            via_fallback = False
+            if pid is None:
+                pid = _search_player_id(name, team, number, roster_get)
+                via_fallback = pid is not None
             if pid is None:
                 missing.append("%s (%s #%s)" % (name or "unknown", team, number))
                 continue
+            if via_fallback and fallbacks is not None:
+                fallbacks.append({
+                    "name": name or "unknown",
+                    "team": team,
+                    "number": number,
+                    "pid": pid,
+                })
             players.append({
                 "nhlPlayerId": pid,
                 "fullName": name or ("Player %s" % pid),
@@ -493,6 +596,7 @@ class TimsGroupsSource(GroupsSource):
         self.transport = transport or _default_transport
         self.roster_get = roster_get or _default_roster_get
         self.publish_dir = publish_dir
+        self.fallback_matches = []
 
     def fetch(self, date):
         assert_secret_location(self.env_path, self.publish_dir)
@@ -503,7 +607,10 @@ class TimsGroupsSource(GroupsSource):
             _replace_env_value(self.env_path, "TIMS_REFRESH_TOKEN", rotated)
         payload = self._query(id_token, creds["TIMS_COGNITO_ID"], creds.get("TIMS_USER_AGENT"))
         data = unwrap_hockey_players(payload)
-        return hockey_players_to_groups(data, self.roster_get, date)
+        self.fallback_matches = []
+        return hockey_players_to_groups(
+            data, self.roster_get, date, fallbacks=self.fallback_matches
+        )
 
     def _refresh(self, creds):
         body = {

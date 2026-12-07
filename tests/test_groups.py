@@ -8,10 +8,12 @@ import pytest
 from job.groups import (
     COGNITO_URL,
     GATEWAY_URL,
+    PLAYER_LANDING_URL,
     FileGroupsSource,
     GroupsSourceError,
     TimsGroupsSource,
     assert_secret_location,
+    hockey_players_to_groups,
     load_env_file,
     parse_picks,
     unwrap_hockey_players,
@@ -229,3 +231,147 @@ def test_adapter_does_not_sign_in_or_use_the_old_host():
     assert "RespondToAuthChallenge" not in text
     assert "REFRESH_TOKEN_AUTH" in text
     assert "HockeyPlayers" in text
+
+
+def _hockey_data():
+    return json.load(open(HOCKEY))["data"]["me"]["hockeyPlayers"]["data"]
+
+
+def _add_tb_forward(data, first="Dylan", last="Duke", number=53, player_id="p-duke"):
+    payload = json.loads(json.dumps(data))
+    for raw_set in payload["sets"]:
+        if raw_set["id"] == "set-3":
+            raw_set["players"].append({
+                "id": player_id,
+                "firstName": first,
+                "lastName": last,
+                "number": number,
+                "position": "LW",
+                "teamId": "t-tb",
+            })
+            break
+    else:
+        raise AssertionError("set-3 missing")
+    return payload
+
+
+def test_off_roster_player_matches_via_search():
+    data = _add_tb_forward(_hockey_data())
+    calls = []
+    fallbacks = []
+
+    def http_get(url):
+        calls.append(url)
+        if "/v1/roster/" in url:
+            return _roster_get(url)
+        if "search/player" in url:
+            assert "Dylan%20Duke" in url or "Dylan Duke" in url.replace("+", " ")
+            return [{
+                "playerId": "8482663",
+                "name": "Dylan Duke",
+                "teamAbbrev": "TBL",
+                "lastTeamAbbrev": "TBL",
+                "sweaterNumber": 53,
+                "active": True,
+            }]
+        raise AssertionError(url)
+
+    doc = hockey_players_to_groups(data, http_get, "2026-11-14", fallbacks=fallbacks)
+    by_name = {p["fullName"]: p for g in doc["groups"] for p in g["players"]}
+    assert by_name["Dylan Duke"]["nhlPlayerId"] == 8482663
+    assert by_name["Dylan Duke"]["team"] == "TBL"
+    assert by_name["Dylan Duke"]["position"] == "L"
+    assert fallbacks == [{"name": "Dylan Duke", "team": "TBL", "number": 53, "pid": 8482663}]
+    assert any("search/player" in url for url in calls)
+    # Players already on the current roster must not trigger a search.
+    assert sum("search/player" in url for url in calls) == 1
+
+
+def test_off_roster_player_uses_landing_when_search_omits_jersey():
+    data = _add_tb_forward(_hockey_data())
+    fallbacks = []
+
+    def http_get(url):
+        if "/v1/roster/" in url:
+            return _roster_get(url)
+        if "search/player" in url:
+            return [{
+                "playerId": 8482663,
+                "name": "Dylan Duke",
+                "teamAbbrev": "TBL",
+                "sweaterNumber": None,
+            }]
+        if url == PLAYER_LANDING_URL % 8482663:
+            return {
+                "playerId": 8482663,
+                "firstName": {"default": "Dylan"},
+                "lastName": {"default": "Duke"},
+                "currentTeamAbbrev": "TBL",
+                "sweaterNumber": 53,
+            }
+        raise AssertionError(url)
+
+    doc = hockey_players_to_groups(data, http_get, "2026-11-14", fallbacks=fallbacks)
+    by_name = {p["fullName"]: p for g in doc["groups"] for p in g["players"]}
+    assert by_name["Dylan Duke"]["nhlPlayerId"] == 8482663
+    assert fallbacks[0]["pid"] == 8482663
+
+
+def test_off_roster_player_unmatched_fails_loudly():
+    data = _add_tb_forward(_hockey_data())
+
+    def http_get(url):
+        if "/v1/roster/" in url:
+            return _roster_get(url)
+        if "search/player" in url:
+            return []
+        raise AssertionError(url)
+
+    with pytest.raises(GroupsSourceError) as exc:
+        hockey_players_to_groups(data, http_get, "2026-11-14")
+    message = str(exc.value)
+    assert "Could not match Dylan Duke (TBL #53) to an NHL id." in message
+    assert "left unchanged" in message
+
+
+def test_off_roster_ambiguous_search_fails_loudly():
+    data = _add_tb_forward(_hockey_data())
+
+    def http_get(url):
+        if "/v1/roster/" in url:
+            return _roster_get(url)
+        if "search/player" in url:
+            return [
+                {"playerId": 8482663, "name": "Dylan Duke", "teamAbbrev": "TBL", "sweaterNumber": 53},
+                {"playerId": 8499999, "name": "Dylan Duke", "teamAbbrev": "TBL", "sweaterNumber": 53},
+            ]
+        raise AssertionError(url)
+
+    with pytest.raises(GroupsSourceError) as exc:
+        hockey_players_to_groups(data, http_get, "2026-11-14")
+    assert "Dylan Duke (TBL #53)" in str(exc.value)
+
+
+def test_search_wrong_team_or_jersey_is_not_a_match():
+    data = _add_tb_forward(_hockey_data())
+
+    def http_get(url):
+        if "/v1/roster/" in url:
+            return _roster_get(url)
+        if "search/player" in url:
+            return [
+                {"playerId": 8482663, "name": "Dylan Duke", "teamAbbrev": "DET", "sweaterNumber": 53},
+            ]
+        if url == PLAYER_LANDING_URL % 8482663:
+            return {
+                "playerId": 8482663,
+                "firstName": {"default": "Dylan"},
+                "lastName": {"default": "Duke"},
+                "currentTeamAbbrev": "DET",
+                "sweaterNumber": 53,
+            }
+        raise AssertionError(url)
+
+    with pytest.raises(GroupsSourceError) as exc:
+        hockey_players_to_groups(data, http_get, "2026-11-14")
+    assert "Dylan Duke (TBL #53)" in str(exc.value)
