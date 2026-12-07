@@ -502,6 +502,17 @@ def run(argv=None, get_json=None, tims_source=None):
                     source = TimsGroupsSource(publish_dir=publish_dir)
                 groups = source.fetch(when)
                 log("groups %s: %d groups" % (when.isoformat(), len(groups.get("groups") or [])))
+                for item in getattr(source, "fallback_matches", None) or []:
+                    log(
+                        "roster fallback %s: %s (%s #%s) -> %s"
+                        % (
+                            when.isoformat(),
+                            item.get("name") or "unknown",
+                            item.get("team") or "?",
+                            item.get("number"),
+                            item.get("pid"),
+                        )
+                    )
                 if schedule_payload is None:
                     log("schedule feed unavailable; using home/away from the groups file")
                     schedule_payload = {}
