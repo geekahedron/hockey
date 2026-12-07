@@ -1399,11 +1399,24 @@
     return bits.join(" \u00b7 ");
   }
 
+  function rosterTitle(roster) {
+    if (!roster || roster.status !== "not_on_roster") return "";
+    return roster.detail ? String(roster.detail) : "";
+  }
+
   function statusBadges(player) {
     var badges = [];
     var injury = player && player.injury;
     if (injury && injury.status) {
       badges.push({kind: "injury", label: String(injury.status), title: injuryTitle(injury)});
+    }
+    var roster = player && player.roster;
+    if (roster && roster.status === "not_on_roster") {
+      badges.push({
+        kind: "roster",
+        label: roster.label ? String(roster.label) : "Not on NHL roster",
+        title: rosterTitle(roster)
+      });
     }
     var absence = player && player.absence;
     if (absence && typeof absence.missed_team_games === "number" && absence.missed_team_games >= 3) {
@@ -1995,13 +2008,29 @@
     return found;
   }
 
+  function playerForPick(pick, group) {
+    var pids = (pick && pick.pids) || [];
+    if ((!pids || !pids.length) && pick && pick.pid != null) pids = [pick.pid];
+    var found = null;
+    (group && group.players || []).forEach(function (player) {
+      if (pids.indexOf(player.pid) >= 0) found = player;
+    });
+    return found;
+  }
+
   function pickRow(picks, selected, day) {
     var row = h("div", {class: "today-picks-row"});
     (picks || []).forEach(function (pick) {
       var group = groupById(day, pick.groupId);
+      var player = playerForPick(pick, group);
+      var nameKids = [pick.name || "No pick"];
+      statusBadges(player).forEach(function (badge) {
+        nameKids.push(" ");
+        nameKids.push(h("span", {class: "pill " + badge.kind, title: badge.title || null, text: badge.label}));
+      });
       row.appendChild(h("div", {class: "today-pick " + (pickTint(pick.groupId) || "")},
         h("div", {class: "lab", text: "Group " + pick.groupId}),
-        h("div", {class: "name", text: pick.name || "No pick"}),
+        h("div", {class: "name"}, nameKids),
         h("div", {class: "meta", text: teamsAndTime(pick, group, day)}),
         h("div", {class: "pct", text: formatBlock(pick, selected)})
       ));
