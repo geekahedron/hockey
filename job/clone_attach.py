@@ -166,21 +166,23 @@ def _method_pick_players(group):
     """Players eligible for the extra methods' stored picks.
 
     While the slate is open, that is whoever is still on the Tims list
-    (``available``). After games start, those players are marked
+    (``available``) and not marked off the current NHL roster. After games start, those players are marked
     unavailable with reason ``game_started``; ones taken off the list
     earlier have reason ``removed``. A backfill of a graded day has to
     use the game-started set, or the extra method picks would disappear.
     """
+    from job.roster import is_off_roster
+
     players = group.get("players") or []
     live = [
         player for player in players
-        if player.get("available", True) is not False
+        if player.get("available", True) is not False and not is_off_roster(player)
     ]
     if live:
         return live
     return [
         player for player in players
-        if player.get("unavailable_reason") == "game_started"
+        if player.get("unavailable_reason") == "game_started" and not is_off_roster(player)
     ]
 
 

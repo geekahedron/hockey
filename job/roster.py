@@ -114,7 +114,8 @@ def apply_roster_status(day, getter):
     """Set or clear ``roster`` from current NHL rosters. Does not touch picks.
 
     Only players whose team roster was fetched are updated. If no roster
-    could be loaded, existing ``roster`` fields are left alone.
+    could be loaded, existing ``roster`` fields are left alone and the
+    function returns None so current picks are not retied.
     """
     players = []
     teams = []
@@ -125,7 +126,7 @@ def apply_roster_status(day, getter):
                 teams.append(player["team"])
     rosters = load_team_rosters(teams, getter)
     if not rosters:
-        return 0
+        return None
     season_id = season_id_for(day)
     landings = {}
     count = 0
@@ -146,3 +147,11 @@ def apply_roster_status(day, getter):
         player["roster"] = _public_off_roster(detail)
         count += 1
     return count
+
+
+def is_off_roster(player):
+    """True when the published player is marked not on the current NHL roster."""
+    if not isinstance(player, dict):
+        return False
+    roster = player.get("roster")
+    return isinstance(roster, dict) and roster.get("status") == "not_on_roster"

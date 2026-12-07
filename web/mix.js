@@ -147,8 +147,13 @@
     };
   }
 
+  function isOffRoster(player) {
+    return !!(player && player.roster && player.roster.status === "not_on_roster");
+  }
+
   function eligible(player, pending, now) {
     if (!player) return false;
+    if (isOffRoster(player)) return false;
     if (player.unavailable_reason === "removed") return false;
     if (!pending) {
       if (player.available === false && !player.game_started && player.unavailable_reason !== "game_started") {
@@ -480,6 +485,7 @@
     var tied = [];
     (group.players || []).forEach(function (player) {
       if (!onListAt(player, whenMs)) return;
+      if (isOffRoster(player)) return;
       var value = methodValue(player, methodId, methods);
       if (value == null) return;
       if (best == null || (method && method.kind === "rank" ? value < best : value > best)) {
@@ -755,6 +761,8 @@
     aggregateMix: aggregateMix,
     mixRates: mixRates,
     configFor: configFor,
+    isOffRoster: isOffRoster,
+    eligible: eligible,
     selectionsAt: selectionsAt,
     dailyPlan: dailyPlan,
     PHASES: PHASES,

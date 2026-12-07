@@ -338,10 +338,17 @@ def _model_prob(player):
 
 
 def _retie(players):
-    """Set the model pick from players still eligible. Returns the pick block."""
-    eligible = [player for player in players if _available(player)]
+    """Set the model pick from players still eligible. Returns the pick block.
+
+    Off-roster players stay on the list and keep their place in the
+    display order, but they are not chosen.
+    """
+    from job.roster import is_off_roster
+
+    listed = [player for player in players if _available(player)]
+    eligible = [player for player in listed if not is_off_roster(player)]
     for player in players:
-        if not _available(player):
+        if not _available(player) or is_off_roster(player):
             player["pick"] = False
     ranked = [player for player in eligible if _model_prob(player) is not None]
     if not ranked:
@@ -352,13 +359,13 @@ def _retie(players):
     tied_ids = set(_pid(player) for player in tied)
     for player in eligible:
         player["pick"] = _pid(player) in tied_ids
-    eligible.sort(key=lambda player: (
+    listed.sort(key=lambda player: (
         _model_prob(player) is None,
         -(_model_prob(player) if _model_prob(player) is not None else 0),
         player.get("name") or "",
         _pid(player),
     ))
-    players[:] = eligible + [player for player in players if not _available(player)]
+    players[:] = listed + [player for player in players if not _available(player)]
     return {
         "pids": [_pid(player) for player in tied],
         "name": " / ".join(player.get("name") or "" for player in tied),
@@ -593,8 +600,13 @@ def _pickable_at(player, moment, at_whistle=False):
     """Eligible to be chosen at ``moment``.
 
     ``at_whistle`` includes a player whose game starts at that exact moment,
-    which is the last instant they can still be the pick.
+    which is the last instant they can still be the pick. Players marked
+    not on the current NHL roster are never chosen.
     """
+    from job.roster import is_off_roster
+
+    if is_off_roster(player):
+        return False
     if moment is None or not _on_list_at(player, moment, include_same_instant=at_whistle):
         return False
     start = _as_dt(player.get("start"))
@@ -862,6 +874,56 @@ def propagate_starts(day, schedule=None):
             elif entry.get("team") and games.get(entry["team"]):
                 entry["start"] = games[entry["team"]]
     return day
+
+
+def _group_picks_locked(group):
+    """True when a group's stored pick must not be recomputed."""
+    if not isinstance(group, dict):
+        return True
+    if group.get("status") == "graded":
+        return True
+    if group.get("pick_locked"):
+        return True
+    pick = group.get("pick") or {}
+    if pick.get("locked"):
+        return True
+    stored = ((group.get("method_picks") or {}).get("model") or {})
+    if stored.get("locked"):
+        return True
+    return False
+
+
+def _fill_pick_start(pick, players):
+    if not isinstance(pick, dict) or pick.get("start"):
+        return
+    pids = set(pick.get("pids") or [])
+    for player in players or []:
+        if _pid(player) in pids and player.get("start"):
+            pick["start"] = player["start"]
+            return
+
+
+def retie_open_picks(day):
+    """Recompute current picks on ungraded, unlocked groups.
+
+    Off-roster players are skipped. Graded groups and groups whose pick
+    is already locked at game start are left alone. Morning snapshots,
+    probabilities, scores, and grades are not rewritten.
+    """
+    from job.clone_attach import set_method_picks
+
+    changed = 0
+    for group in day.get("groups") or []:
+        if _group_picks_locked(group):
+            continue
+        before = tuple((group.get("pick") or {}).get("pids") or [])
+        group["pick"] = _retie(group.get("players") or [])
+        _fill_pick_start(group.get("pick"), group.get("players"))
+        set_method_picks(group)
+        after = tuple((group.get("pick") or {}).get("pids") or [])
+        if after != before:
+            changed += 1
+    return changed
 
 
 def record_fingerprint(day):

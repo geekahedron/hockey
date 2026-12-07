@@ -128,7 +128,7 @@ button.ghost.recon{border-style:dashed}
 .status-note{margin:0 0 8px}
 .player.removed .name,.player.removed .pct{color:var(--muted);font-weight:600}
 .player.removed .bar > i{background:var(--line)}
-.removed-note{color:var(--muted)}
+.removed-note,.excluded-note{color:var(--muted)}
 .morning-pick{margin-top:4px}
 .morning-banner{margin:4px 0 0}
 .list-changes{margin:8px 0 0;padding-left:0;list-style:none}

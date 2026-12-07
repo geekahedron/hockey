@@ -3,9 +3,11 @@ from job.roster import (
     LANDING_URL,
     ROSTER_URL,
     apply_roster_status,
+    is_off_roster,
     minor_assignment,
     season_id_for,
 )
+from job.snapshots import retie_open_picks, _retie
 
 
 def _day():
@@ -119,7 +121,7 @@ def test_feed_failure_leaves_existing_roster_and_picks():
     def getter(url):
         raise RuntimeError("network down")
 
-    assert apply_roster_status(day, getter) == 0
+    assert apply_roster_status(day, getter) is None
     assert day["groups"][0]["players"][1]["roster"]["detail"] == "kept"
     assert day["groups"][0]["players"][0]["pick"] is True
 
@@ -141,3 +143,90 @@ def test_recalled_player_clears_off_roster_badge():
     assert apply_roster_status(day, getter) == 0
     assert day["groups"][0]["players"][1]["roster"] == {"status": "on_roster"}
     assert day["groups"][0]["players"][1]["pick"] is False
+
+
+
+def _group_for_retie():
+    james = {
+        "pid": 8483752,
+        "name": "Dominic James",
+        "team": "TBL",
+        "opp": "CBJ",
+        "home": 1,
+        "available": True,
+        "pick": False,
+        "probability": {"model": 0.10, "ddh_style": 0.16},
+        "rank": {"hch_style": 2},
+        "style": {"goals_per_game": 0.2},
+        "start": "2026-12-08T00:00:00+00:00",
+        "roster": {"status": "on_roster"},
+    }
+    duke = {
+        "pid": 8482663,
+        "name": "Dylan Duke",
+        "team": "TBL",
+        "opp": "CBJ",
+        "home": 1,
+        "available": True,
+        "pick": True,
+        "probability": {"model": 0.20, "ddh_style": 0.30},
+        "rank": {"hch_style": 1},
+        "style": {"goals_per_game": 0.5},
+        "start": "2026-12-08T00:00:00+00:00",
+        "roster": {
+            "status": "not_on_roster",
+            "label": "Not on NHL roster",
+            "detail": "AHL, Syracuse Crunch",
+            "source": "nhl",
+        },
+    }
+    return {
+        "id": 3,
+        "status": "pending",
+        "pick": {"pids": [8482663], "name": "Dylan Duke", "probability": 0.20},
+        "players": [duke, james],
+        "method_picks": {},
+    }
+
+
+def test_retie_skips_off_roster_and_keeps_tile_data():
+    group = _group_for_retie()
+    day = {"date": "2026-12-07", "status": "pending", "groups": [group], "morning": {"groups": []}}
+    assert is_off_roster(group["players"][0]) is True
+    assert retie_open_picks(day) == 1
+    assert group["pick"]["pids"] == [8483752]
+    assert group["pick"]["name"] == "Dominic James"
+    assert group["pick"]["start"] == "2026-12-08T00:00:00+00:00"
+    by_name = {p["name"]: p for p in group["players"]}
+    assert by_name["Dylan Duke"]["pick"] is False
+    assert by_name["Dominic James"]["pick"] is True
+    # Still on the list, same probabilities, still off roster.
+    assert by_name["Dylan Duke"]["available"] is True
+    assert by_name["Dylan Duke"]["probability"]["model"] == 0.20
+    assert by_name["Dylan Duke"]["roster"]["status"] == "not_on_roster"
+    # Display order still ranks him by model probability.
+    assert [p["name"] for p in group["players"]][0] == "Dylan Duke"
+    assert group["method_picks"]["model"]["pids"] == [8483752]
+    assert group["method_picks"]["ddh_style"]["pids"] == [8483752]
+    assert group["method_picks"]["hch_style"]["pids"] == [8483752]
+
+
+def test_retie_leaves_graded_and_locked_groups():
+    graded = _group_for_retie()
+    graded["status"] = "graded"
+    locked = _group_for_retie()
+    locked["id"] = 2
+    locked["pick"]["locked"] = True
+    day = {"date": "2026-12-07", "status": "pending", "groups": [graded, locked]}
+    assert retie_open_picks(day) == 0
+    assert graded["pick"]["pids"] == [8482663]
+    assert locked["pick"]["pids"] == [8482663]
+
+
+def test_retie_without_off_roster_keeps_the_leader():
+    group = _group_for_retie()
+    group["players"][0]["roster"] = {"status": "on_roster"}
+    day = {"date": "2026-12-07", "status": "pending", "groups": [group]}
+    assert retie_open_picks(day) == 0 or group["pick"]["pids"] == [8482663]
+    assert group["pick"]["pids"] == [8482663]
+    assert group["players"][0]["pick"] is True

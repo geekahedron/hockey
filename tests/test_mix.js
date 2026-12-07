@@ -203,4 +203,29 @@ const playoffRates = M.mixRates([{
 }], M.aggregateMix(published), published);
 assertEqual(playoffRates.top3_rate, 3 / 9, "playoff aggregate top 3 follows the logistic model");
 
+assertEqual(M.isOffRoster({roster: {status: "not_on_roster"}}), true, "off roster");
+assertEqual(M.isOffRoster({roster: {status: "on_roster"}}), false, "on roster");
+assertEqual(M.eligible({available: true, roster: {status: "not_on_roster"}}, true, null), false, "off roster is ineligible");
+assertEqual(M.eligible({available: true}, true, null), true, "on-list player is eligible");
+
+const offRosterDay = {
+  date: "2026-12-07",
+  status: "pending",
+  phase: "regular",
+  groups: [{
+    id: 3,
+    status: "pending",
+    players: [
+      {pid: 8482663, name: "Dylan Duke", available: true, start: "2026-12-08T00:00:00+00:00", probability: {model: 0.20, ddh_style: 0.30}, roster: {status: "not_on_roster", label: "Not on NHL roster"}},
+      {pid: 8483752, name: "Dominic James", available: true, start: "2026-12-08T00:00:00+00:00", probability: {model: 0.10, ddh_style: 0.16}, roster: {status: "on_roster"}}
+    ]
+  }]
+};
+const modelOnly = [{id: "model", label: "Logistic model", kind: "probability"}];
+const offPicks = M.selectionsAt(offRosterDay, M.configFor("model", null, modelOnly), modelOnly, Date.parse("2026-12-07T15:00:00Z"));
+assertEqual(offPicks.picks[0].pids, [8483752], "selections skip the off-roster leader");
+assertEqual(offPicks.picks[0].name, "Dominic James", "next eligible player is the pick");
+assertEqual(offPicks.picks[0].probability, 0.10, "chance uses the eligible pick probability");
+if (Math.abs(offPicks.chance - 0.10) > 1e-12) throw new Error("submit chance ignores the off-roster player: " + offPicks.chance);
+
 console.log("mix ok");

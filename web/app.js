@@ -760,10 +760,16 @@
     });
   }
 
+  function isOffRoster(player) {
+    var rules = mixApi();
+    if (rules && rules.isOffRoster) return rules.isOffRoster(player);
+    return !!(player && player.roster && player.roster.status === "not_on_roster");
+  }
+
   function bestOf(players, method, kind) {
     var best = null;
     (players || []).forEach(function (p) {
-      if (!isAvailable(p)) return;
+      if (!isAvailable(p) || isOffRoster(p)) return;
       var v = kind === "rank" ? rankOf(p, method) : pOf(p, method);
       if (v == null) return;
       if (best == null || (kind === "rank" ? v < best : v > best)) best = v;
@@ -791,7 +797,7 @@
       return !!(block && block.pids && block.pids.indexOf(player.pid) !== -1);
     }
     if (pickLockedNow(group, method)) return isStoredPick(player, group, method);
-    if (!isAvailable(player)) return false;
+    if (!isAvailable(player) || isOffRoster(player)) return false;
     if (mode === "past") return isStoredPick(player, group, method);
     var best = bestOf(players, method, kind);
     var v = kind === "rank" ? rankOf(player, method) : pOf(player, method);
@@ -1326,6 +1332,7 @@
     if (bits.length) body.appendChild(h("p", {class: "dialog-kicker", text: bits.join(" \u00b7 ")}));
     var gone = removedNote(player, day);
     if (gone) body.appendChild(h("p", {class: "removed-note", text: gone}));
+    if (isOffRoster(player)) body.appendChild(h("p", {class: "excluded-note", text: "Excluded from picks"}));
     statusBadges(player).forEach(function (badge) {
       body.appendChild(h("p", {class: "status-note"},
         h("span", {class: "pill " + badge.kind, text: badge.label}),
@@ -1445,10 +1452,13 @@
       h("span", {class: "pct", text: valueText})
     );
     var gone = removedNote(player, day);
+    var excluded = isOffRoster(player) ? "Excluded from picks" : "";
     var meta = h("div", {class: "meta"},
       matchup(player, day),
       gone ? " \u00b7 " : "",
       gone ? h("span", {class: "removed-note", text: gone}) : null,
+      excluded ? " \u00b7 " : "",
+      excluded ? h("span", {class: "excluded-note", text: excluded}) : null,
       scoredText(player) ? " \u00b7 " : "",
       scoredText(player) ? h("span", {class: "scored", text: scoredText(player)}) : null
     );
@@ -1460,6 +1470,7 @@
       if (badge.title) aria += ", " + badge.title;
     });
     if (offListForDisplay(player, day)) aria += ", no longer on the list";
+    if (isOffRoster(player)) aria += ", excluded from picks";
     aria += ". Show calculation inputs.";
     return h("div", {
       class: "player" + (on ? " pick" : "") + (offListForDisplay(player, day) ? " removed" : ""),

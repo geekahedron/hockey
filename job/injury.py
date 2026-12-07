@@ -321,7 +321,14 @@ def annotate(day, getter, raw_dir, today, log, designations):
         try:
             from job.roster import apply_roster_status
             off = apply_roster_status(day, getter)
-            log("roster %s: %d off current roster" % (day.get("date"), off))
+            if off is None:
+                log("roster %s: current roster unavailable, picks left alone" % day.get("date"))
+            else:
+                log("roster %s: %d off current roster" % (day.get("date"), off))
+                from job.snapshots import retie_open_picks
+                retied = retie_open_picks(day)
+                if retied:
+                    log("roster picks retied %s: %d groups" % (day.get("date"), retied))
         except Exception as exc:
             log("roster skipped %s: %s" % (day.get("date"), exc))
     try:
