@@ -318,6 +318,12 @@ def annotate(day, getter, raw_dir, today, log, designations):
         if rows is not None:
             count = apply_injuries(day, rows)
             log("injuries %s: %d" % (day.get("date"), count))
+        try:
+            from job.roster import apply_roster_status
+            off = apply_roster_status(day, getter)
+            log("roster %s: %d off current roster" % (day.get("date"), off))
+        except Exception as exc:
+            log("roster skipped %s: %s" % (day.get("date"), exc))
     try:
         missed = apply_absence(day, raw_dir)
     except Exception as exc:

@@ -396,7 +396,7 @@ def backfill_clones(publish_dir, getter, raw_dir, log, start, end):
 
 
 def _stamp_status(day, getter, raw_dir, log):
-    """Injury designations for today, and games missed for this slate.
+    """Injury and roster badges for today, and games missed for this slate.
 
     A feed failure is logged and ignored. Probabilities are not an input.
     """

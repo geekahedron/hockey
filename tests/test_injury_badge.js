@@ -21,7 +21,7 @@ function grab(name) {
   throw new Error("unclosed " + name);
 }
 
-const names = ["shortDate", "absenceNote", "injuryTitle", "statusBadges"];
+const names = ["shortDate", "absenceNote", "injuryTitle", "rosterTitle", "statusBadges"];
 const context = {};
 vm.runInNewContext(
   names.map(grab).join("\n") + "\n" + names.map(function (name) {
@@ -64,5 +64,29 @@ assertEqual(removed[1].label, "Returning", "removed player can be returning");
 
 if (src.indexOf('class: "pill " + badge.kind') < 0) throw new Error("tile badge is missing");
 if (src.indexOf("statusBadges(player)") < 0) throw new Error("popup does not list the badges");
+
+assertEqual(context.rosterTitle({status: "not_on_roster", detail: "AHL, Syracuse Crunch"}), "AHL, Syracuse Crunch", "roster tip");
+assertEqual(context.rosterTitle({status: "on_roster"}), "", "on roster has no tip");
+
+const off = context.statusBadges({
+  roster: {status: "not_on_roster", label: "Not on NHL roster", detail: "AHL, Syracuse Crunch"}
+});
+assertEqual(off.length, 1, "roster badge");
+assertEqual(off[0].kind, "roster", "roster kind");
+assertEqual(off[0].label, "Not on NHL roster", "roster label");
+assertEqual(off[0].title, "AHL, Syracuse Crunch", "roster detail");
+
+const onRoster = context.statusBadges({roster: {status: "on_roster"}});
+assertEqual(onRoster.length, 0, "on-roster players have no badge");
+
+const allThree = context.statusBadges({
+  injury: {status: "DTD", detail: "Upper body", updated: "2026-11-15"},
+  roster: {status: "not_on_roster", label: "Not on NHL roster", detail: "AHL, Syracuse Crunch"},
+  absence: {missed_team_games: 7, last_played: "2026-11-02"}
+});
+assertEqual(allThree.length, 3, "injury, roster, and returning");
+assertEqual(allThree[1].label, "Not on NHL roster", "roster sits with the other badges");
+
+if (src.indexOf("pill.roster") < 0 && src.indexOf('kind: "roster"') < 0) throw new Error("roster badge kind missing");
 
 console.log("injury badges ok");

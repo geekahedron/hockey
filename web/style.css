@@ -124,6 +124,7 @@ button.ghost.recon{border-style:dashed}
 .pill.pos{margin-right:6px;letter-spacing:.03em}
 .pill.injury{background:#5c2a32;color:#ffc1c7}
 .pill.returning{background:#3d3418;color:#f0d48a}
+.pill.roster{background:#2d3c4a;color:#d2e4f2}
 .status-note{margin:0 0 8px}
 .player.removed .name,.player.removed .pct{color:var(--muted);font-weight:600}
 .player.removed .bar > i{background:var(--line)}
