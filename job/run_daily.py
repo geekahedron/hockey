@@ -182,8 +182,10 @@ def parse_args(argv):
         "--backfill-calibration",
         action="store_true",
         help=(
-            "Adjust model probabilities already in the publish directory. "
-            "Keeps picks, grades, and player order. Does not read Tims."
+            "Adjust model probabilities already in the publish directory "
+            "from each block's own raw value. Keeps picks, grades, and "
+            "player order. Takes ~/tims-hockey/logs/cron.lock and exits 1 "
+            "if that lock is held. Does not read Tims."
         ),
     )
     parser.add_argument("--log", help="Append-only log file, outside the publish dir and the web root")
@@ -471,8 +473,18 @@ def run(argv=None, get_json=None, tims_source=None):
             return 1 if failed else 0
 
         if args.backfill_calibration:
+            from job.calibration import CalibrationLockError
+            from job.calibration import acquire_cron_lock
             from job.calibration import backfill as backfill_calibration
-            failed = backfill_calibration(publish_dir, log, raw_dir)
+            try:
+                lock = acquire_cron_lock()
+            except CalibrationLockError as exc:
+                log("calibration backfill refused: %s" % exc)
+                return 1
+            try:
+                failed = backfill_calibration(publish_dir, log, raw_dir)
+            finally:
+                lock.close()
             return 1 if failed else 0
 
         if not args.no_refresh:

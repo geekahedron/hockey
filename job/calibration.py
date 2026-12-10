@@ -17,6 +17,8 @@ A numpy Newton fit is the fallback. Neither path loads the frozen model's
 joblib pipeline.
 """
 import datetime as dt
+import errno
+import fcntl
 import json
 import math
 import os
@@ -30,6 +32,8 @@ PATH = os.path.join(_MODEL, "data", "calibration.json")
 CACHE_NAME = "calibration_cache.json"
 LOCAL_NAME = "calibration.json"
 MIN_ROWS = 3000
+# A fitted slope below this is not a meaningful map. Callers keep the saved fit.
+MIN_SLOPE = 0.2
 _BINS = (0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 1.0)
 _OFF = ("1", "true", "yes", "on")
 
@@ -73,18 +77,32 @@ def apply(p, cal):
     """Calibrated probabilities. ``cal`` None returns ``p`` unchanged.
 
     ``p`` may be a float or an array. The result is always a float64 array.
+    NaN inputs are copied through unchanged. A non-finite result is replaced
+    with the input, so a bad value is not published as NaN.
     """
     arr = np.asarray(p, dtype=np.float64)
     if cal is None:
         return arr
-    q = np.clip(arr, 1e-4, 1.0 - 1e-4)
-    z = float(cal["a"]) * np.log(q / (1.0 - q)) + float(cal["b"])
-    out = np.empty_like(z)
-    pos = z >= 0
-    out[pos] = 1.0 / (1.0 + np.exp(-z[pos]))
-    exp_x = np.exp(z[~pos])
-    out[~pos] = exp_x / (1.0 + exp_x)
-    return out
+    flat = np.array(arr, copy=True).reshape(-1)
+    out = np.array(flat, copy=True)
+    usable = ~np.isnan(flat)
+    if usable.any():
+        src = flat[usable]
+        q = np.clip(src, 1e-4, 1.0 - 1e-4)
+        z = float(cal["a"]) * np.log(q / (1.0 - q)) + float(cal["b"])
+        calibrated = np.empty(z.shape, dtype=np.float64)
+        pos = z >= 0
+        neg = ~pos
+        if pos.any():
+            calibrated[pos] = 1.0 / (1.0 + np.exp(-z[pos]))
+        if neg.any():
+            exp_x = np.exp(z[neg])
+            calibrated[neg] = exp_x / (1.0 + exp_x)
+        bad = ~np.isfinite(calibrated)
+        if bad.any():
+            calibrated[bad] = src[bad]
+        out[usable] = calibrated
+    return out.reshape(arr.shape)
 
 
 def apply_scalar(p, cal):
@@ -335,7 +353,8 @@ def refit(skaters, builder, before, raw_dir=None, min_rows=MIN_ROWS):
     """Fit Platt parameters on this season's games strictly before ``before``.
 
     Returns None when there are fewer than ``min_rows`` games or the slope
-    is not positive. Writes model/raw/calibration.json and a prediction
+    is below MIN_SLOPE. A shallow fit is not written; the caller uses the
+    saved parameters. Writes model/raw/calibration.json and a prediction
     cache when ``raw_dir`` is set. Raises on an unexpected scoring error so
     the caller can fall back.
     """
@@ -414,7 +433,7 @@ def refit(skaters, builder, before, raw_dir=None, min_rows=MIN_ROWS):
     q = np.clip(raw, 1e-4, 1.0 - 1e-4)
     logits = np.log(q / (1.0 - q))
     slope, intercept = _fit_coefficients(logits, labels_arr)
-    if not (math.isfinite(slope) and math.isfinite(intercept)) or slope <= 0:
+    if not (math.isfinite(slope) and math.isfinite(intercept)) or slope < MIN_SLOPE:
         return None
     document = _document(slope, intercept, before, year, labels_arr, raw)
     if raw_dir:
@@ -476,67 +495,151 @@ def resolve(skaters, builder, before, raw_dir=None, calibrate=None):
     return None, info
 
 
+def _number(value):
+    """True for a finite int or float. Booleans and NaN are not probabilities."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _calibrated_value(raw, cal):
+    """Rounded published probability, or None when ``raw`` cannot be mapped."""
+    if not _number(raw):
+        return None
+    value = apply_scalar(raw, cal) if cal is not None else float(raw)
+    if not math.isfinite(value):
+        return None
+    return round(value, 4)
+
+
 def _calibrate_player(player, cal):
+    """Calibrate one player from that player's own raw score.
+
+    A missing model_raw means probability.model is still the raw score.
+    NaN is left as stored rather than written back as NaN.
+    """
     bag = player.get("probability")
     if not isinstance(bag, dict):
         return False
     if "model_raw" not in bag:
-        if not isinstance(bag.get("model"), (int, float)) or isinstance(bag.get("model"), bool):
+        if not _number(bag.get("model")):
             return False
         bag["model_raw"] = bag["model"]
-    raw = bag.get("model_raw")
-    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+    published = _calibrated_value(bag.get("model_raw"), cal)
+    if published is None:
         return False
-    bag["model"] = round(apply_scalar(raw, cal), 4) if cal is not None else round(float(raw), 4)
+    bag["model"] = published
     return True
 
 
-def _sync_block(block, by_pid):
+def _calibrate_pick_block(block, cal):
+    """Calibrate one pick block from the raw stored on that block.
+
+    Older blocks keep the raw score in ``probability`` and have no
+    model_raw. The raw is then stored beside the calibrated value.
+    """
     if not isinstance(block, dict):
-        return
-    pids = block.get("pids") or []
-    if not pids:
-        return
-    player = by_pid.get(pids[0])
-    if not player:
-        return
-    model = (player.get("probability") or {}).get("model")
-    if isinstance(model, (int, float)) and not isinstance(model, bool):
-        if isinstance(block.get("probability"), (int, float)) and not isinstance(block.get("probability"), bool):
-            block["probability"] = model
+        return False
+    if "model_raw" not in block:
+        if not _number(block.get("probability")):
+            return False
+        block["model_raw"] = block["probability"]
+    published = _calibrated_value(block.get("model_raw"), cal)
+    if published is None:
+        return False
+    block["probability"] = published
+    return True
 
 
-def _sync_group(group, by_pid):
-    _sync_block(group.get("pick"), by_pid)
-    picks = group.get("method_picks")
-    if isinstance(picks, dict):
-        _sync_block(picks.get("model"), by_pid)
+def _is_group(node):
+    if not isinstance(node, dict):
+        return False
+    pick = node.get("pick")
+    if isinstance(pick, dict) and "pids" in pick:
+        return True
+    if isinstance(node.get("method_picks"), dict):
+        return True
+    players = node.get("players")
+    if isinstance(players, list) and players and isinstance(players[0], dict) and "pid" in players[0]:
+        return True
+    return False
 
 
-def _nested_groups(day):
-    found = list(day.get("groups") or [])
-    for key in ("morning", "full_day"):
-        block = day.get(key)
-        if isinstance(block, dict):
-            found.extend(block.get("groups") or [])
+def _iter_groups(day):
+    """Current groups plus morning, full-day, and any other saved snapshot."""
+    found = []
+
+    def walk(value):
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+            return
+        if not isinstance(value, dict):
+            return
+        if _is_group(value):
+            found.append(value)
+        for key, child in value.items():
+            if key in ("pick", "method_picks", "players", "probability"):
+                continue
+            walk(child)
+
+    walk(day)
     return found
+
+
+def _iter_model_sites(day):
+    """Every player bag and model pick block, including snapshots.
+
+    Yields ("player", player) or ("block", pick). Other methods' pick
+    blocks are not model probabilities and are left alone.
+    """
+    def walk(value):
+        if isinstance(value, list):
+            for item in value:
+                for found in walk(item):
+                    yield found
+            return
+        if not isinstance(value, dict):
+            return
+        bag = value.get("probability")
+        if isinstance(bag, dict) and ("model" in bag or "model_raw" in bag) and (
+            "pid" in value or "name" in value
+        ):
+            yield ("player", value)
+        pick = value.get("pick")
+        if isinstance(pick, dict) and "pids" in pick:
+            yield ("block", pick)
+        methods = value.get("method_picks")
+        if isinstance(methods, dict):
+            model = methods.get("model")
+            if isinstance(model, dict):
+                yield ("block", model)
+        for key, child in value.items():
+            if key in ("probability", "pick", "method_picks"):
+                continue
+            for item in walk(child):
+                yield item
+
+    for item in walk(day):
+        yield item
 
 
 def apply_day(day, cal):
     """Replace published model probabilities. Order, picks, and hits stay.
 
-    A player without model_raw is treated as still storing the raw score in
-    probability.model. Running this again recomputes from model_raw.
+    Each player and each pick block is calibrated from its own raw value.
+    A block without model_raw still has the raw score in its stored model
+    value. Running this again recomputes from model_raw.
     """
     from job.score import METHODS
 
-    by_pid = {}
-    for group in _nested_groups(day):
-        for player in group.get("players") or []:
-            if _calibrate_player(player, cal) and player.get("pid") is not None:
-                by_pid[player.get("pid")] = player
-    for group in _nested_groups(day):
-        _sync_group(group, by_pid)
+    for kind, node in _iter_model_sites(day):
+        if kind == "player":
+            _calibrate_player(node, cal)
+        else:
+            _calibrate_pick_block(node, cal)
     spec = None
     for item in METHODS:
         if item["id"] == "model":
@@ -549,24 +652,109 @@ def apply_day(day, cal):
     return day
 
 
+def _player_matches(player, cal):
+    bag = player.get("probability")
+    if not isinstance(bag, dict):
+        return True
+    if "model" not in bag and "model_raw" not in bag:
+        return True
+    if "model_raw" not in bag:
+        return not _number(bag.get("model"))
+    raw = bag.get("model_raw")
+    if not _number(raw):
+        return True
+    expected = _calibrated_value(raw, cal)
+    return expected is not None and bag.get("model") == expected
+
+
+def _block_matches(block, cal):
+    if not isinstance(block, dict):
+        return True
+    if "model_raw" not in block:
+        return not _number(block.get("probability"))
+    raw = block.get("model_raw")
+    if not _number(raw):
+        return True
+    expected = _calibrated_value(raw, cal)
+    return expected is not None and block.get("probability") == expected
+
+
+def published_consistent(day, cal):
+    """True when every published model value equals calibrate(that block's raw).
+
+    Covers the current groups, morning, full-day, per-group full_day, and
+    any snapshot that stores a player or a model pick. A NaN raw is skipped.
+    """
+    for kind, node in _iter_model_sites(day):
+        if kind == "player":
+            if not _player_matches(node, cal):
+                return False
+        elif not _block_matches(node, cal):
+            return False
+    return True
+
+
 def _signature(day):
-    """Order, pick identity, and grades. Probabilities are allowed to change."""
+    """Order, pick identity, and grades across every snapshot.
+
+    Probabilities are allowed to change. The published-value check is
+    published_consistent.
+    """
     groups = []
-    for group in day.get("groups") or []:
+    for group in _iter_groups(day):
+        players = [player for player in (group.get("players") or []) if isinstance(player, dict)]
+        pick = group.get("pick") if isinstance(group.get("pick"), dict) else {}
+        methods = group.get("method_picks") if isinstance(group.get("method_picks"), dict) else {}
         groups.append({
             "id": group.get("id"),
-            "pids": [player.get("pid") for player in group.get("players") or []],
-            "pick": (group.get("pick") or {}).get("pids"),
+            "pids": [player.get("pid") for player in players],
+            "pick": pick.get("pids"),
             "hit": group.get("hit"),
             "top3_hits": group.get("top3_hits"),
-            "scored": [player.get("scored") for player in group.get("players") or []],
-            "goals": [player.get("goals") for player in group.get("players") or []],
-            "ddh": [
-                (player.get("probability") or {}).get("ddh_style")
-                for player in group.get("players") or []
-            ],
+            "scored": [player.get("scored") for player in players],
+            "goals": [player.get("goals") for player in players],
+            "ddh": [(player.get("probability") or {}).get("ddh_style") for player in players],
+            "method_pids": {
+                method_id: (block or {}).get("pids")
+                for method_id, block in methods.items()
+                if isinstance(block, dict)
+            },
         })
     return groups
+
+
+class CalibrationLockError(Exception):
+    """~/tims-hockey/logs/cron.lock is already held."""
+
+
+def cron_lock_path(root=None):
+    """Same file job/cron_run.sh locks: ~/tims-hockey/logs/cron.lock."""
+    if root is None:
+        root = os.path.join(os.path.expanduser("~"), "tims-hockey")
+    return os.path.join(root, "logs", "cron.lock")
+
+
+def acquire_cron_lock(path=None):
+    """Non-blocking exclusive flock, the same lock cron_run.sh takes.
+
+    The returned file has to stay open; closing it releases the lock.
+    Raises CalibrationLockError when another process holds the lock.
+    """
+    path = path or cron_lock_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    handle = open(path, "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+            raise CalibrationLockError(
+                "cron.lock is held (%s); another run is in progress" % path
+            )
+        raise
+    return handle
 
 
 def backfill(publish_dir, log, raw_dir=None):
@@ -628,6 +816,10 @@ def backfill(publish_dir, log, raw_dir=None):
         after = json.dumps(_signature(day), sort_keys=True)
         if after != before:
             log("calibration refused %s: picks or grades changed" % iso)
+            failed += 1
+            continue
+        if not published_consistent(day, cal):
+            log("calibration refused %s: published model does not match the block raw" % iso)
             failed += 1
             continue
         if json.dumps(day, sort_keys=True) == previous:

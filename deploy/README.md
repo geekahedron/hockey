@@ -149,9 +149,10 @@ slower than a list check. Neither file is rsynced.
 `model/data/calibration.json` in the checkout is the fallback (fit before
 2026-12-10, a=0.95172, b=0.01926) and is not overwritten.
 
-If a refit fails or the archive has fewer than 3000 current-season
-skater-games before the slate, the job uses the host file, then the repo
-file, then the raw probability. The page still publishes. Set
+If a refit fails, the fitted slope is below 0.2, or the archive has fewer
+than 3000 current-season skater-games before the slate, the job uses the
+host file, then the repo file, then the raw probability. The page still
+publishes. Set
 `TIMS_NO_CALIBRATION=1` in the cron environment to skip the adjustment.
 `web/refresh.php` forwards that variable when the page starts a run.
 
@@ -160,12 +161,30 @@ Players are ordered and picked by the raw score (`probability.model_raw`).
 
 Days already in `publish/` are not rescored when the lists are unchanged.
 After `git pull`, run this once so those files pick up the adjustment.
-Picks, hits, and player order stay. It does not read Tims and it does not
-open `data/seasons/`.
+Each pick block (the current list, the morning list, full day, and any
+other snapshot) is calibrated from its own stored raw (`model_raw`, or
+that block's stored model value when an older block has no `model_raw`).
+The raw is written back beside the calibrated value. Picks, hits, and
+player order stay. It does not read Tims and it does not open `data/seasons/`.
+
+The command takes `~/tims-hockey/logs/cron.lock` with the same non-blocking
+flock as `job/cron_run.sh`. If cron holds the lock, the command exits 1,
+writes nothing, and logs that the lock is held. Wait for that run to
+finish and start the command again. While the backfill holds the lock,
+cron logs `skip busy` and leaves the tree alone.
+
+Back up the publish tree and the public copy first. That archive is the
+rollback if the backfill should be undone.
 
 ```
 cd ~/tims-hockey
 git pull
+mkdir -p "$HOME/backups"
+stamp=$(date +%Y%m%d-%H%M%S)
+tar -czf "$HOME/backups/hockey-before-calibration-$stamp.tar.gz" \
+  -C "$HOME" \
+  tims-hockey/publish \
+  public_html/tools/hockey/data
 ~/tims-venv/bin/python job/run_daily.py \
   --publish ~/tims-hockey/publish \
   --backfill-calibration \
@@ -174,11 +193,11 @@ git pull
 rsync -a --delete --exclude '/seasons/' ~/tims-hockey/publish/ ~/public_html/tools/hockey/data/
 cp ~/tims-hockey/web/index.html ~/tims-hockey/web/app.js \
    ~/tims-hockey/web/mix.js ~/tims-hockey/web/style.css \
+   ~/tims-hockey/web/refresh.php \
    ~/public_html/tools/hockey/
 ```
 
-Copy `web/refresh.php` as well if that file changed. The cron does not copy
-HTML. To put a newer host fit into git, copy
+The cron does not copy HTML. To put a newer host fit into git, copy
 `model/raw/calibration.json` over `model/data/calibration.json` and commit
 it. The live site does not need that commit.
 

@@ -228,6 +228,8 @@ def _copy_block(block):
         "hit": None,
         "top3_hits": None,
     }
+    if "model_raw" in block:
+        copied["model_raw"] = block.get("model_raw")
     if "rank" in block:
         copied["rank"] = block.get("rank")
     if "goals_per_game" in block:
@@ -376,7 +378,8 @@ def _retie(players):
     ))
     players[:] = listed + [player for player in players if not _available(player)]
     shown = _published_model_prob(tied[0])
-    return {
+    raw = _model_prob(tied[0])
+    block = {
         "pids": [_pid(player) for player in tied],
         "name": " / ".join(player.get("name") or "" for player in tied),
         "team": tied[0].get("team"),
@@ -384,6 +387,9 @@ def _retie(players):
         "home": tied[0].get("home"),
         "probability": best if shown is None else shown,
     }
+    if raw is not None:
+        block["model_raw"] = raw
+    return block
 
 
 def _rerank_goals(players):
@@ -705,6 +711,10 @@ def _pick_block(leaders, method_id, top, locked, locked_at):
     }
     if first.get("start"):
         block["start"] = first["start"]
+    if method_id == "model":
+        raw = _model_prob(first)
+        if raw is not None:
+            block["model_raw"] = raw
     if method_id == "hch_style":
         block["rank"] = _method_value(first, method_id)
         block["goals_per_game"] = (first.get("style") or {}).get("goals_per_game")
@@ -821,6 +831,8 @@ def apply_timeline(day, when, schedule=None):
                 "locked": model_locked,
                 "locked_at": model_block.get("locked_at"),
             }
+            if "model_raw" in model_block:
+                group["pick"]["model_raw"] = model_block.get("model_raw")
             if model_block.get("start"):
                 group["pick"]["start"] = model_block["start"]
             group["pick_locked"] = model_locked

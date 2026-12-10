@@ -259,11 +259,16 @@ def _pick_block(players):
     for player in players:
         player["pick"] = player in tied
     names = " / ".join(p["name"] for p in tied)
-    return {
+    bag = tied[0]["probability"]
+    block = {
         "pids": [p["pid"] for p in tied],
         "name": names,
         "team": tied[0]["team"],
         "opp": tied[0]["opp"],
         "home": tied[0]["home"],
-        "probability": tied[0]["probability"]["model"],
+        "probability": bag["model"],
     }
+    raw = bag.get("model_raw", bag.get("model"))
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        block["model_raw"] = raw
+    return block

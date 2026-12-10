@@ -5,7 +5,10 @@ probability.model is the adjusted value the page shows.
 """
 import datetime as dt
 import json
+import math
 import os
+import subprocess
+import time
 
 import numpy as np
 import pytest
@@ -13,12 +16,18 @@ import pytest
 import features
 from job.calibration import (
     MIN_ROWS,
+    MIN_SLOPE,
     PATH,
+    CalibrationLockError,
+    acquire_cron_lock,
     apply,
+    apply_day,
     apply_scalar,
     backfill,
+    cron_lock_path,
     enabled,
     load,
+    published_consistent,
     refit,
     resolve,
 )
@@ -372,3 +381,300 @@ def test_resolve_falls_back_to_the_repo_file(tmp_path):
     assert info["source"] == "saved"
     assert info["applied"] is True
     assert cal["a"] == 0.95172
+
+
+def _pick(pid, name, raw, model_raw=None):
+    block = {
+        "pids": [pid],
+        "name": name,
+        "team": "EDM",
+        "opp": "SJS",
+        "home": 1,
+        "probability": raw,
+    }
+    if model_raw is not None:
+        block["model_raw"] = model_raw
+    return block
+
+
+def _split_day():
+    """One player, four stored raws: current, morning, full day, snapshot."""
+    return {
+        "schema": 1,
+        "date": "2026-11-22",
+        "status": "graded",
+        "generated_at": "2026-11-22T10:00:00-05:00",
+        "season": "2026-27",
+        "model": "logistic",
+        "methods": [{
+            "id": "model",
+            "label": "Logistic model (player form + matchup)",
+            "kind": "probability",
+            "description": "old",
+        }],
+        "groups": [{
+            "id": 2,
+            "status": "graded",
+            "hit": 1,
+            "top3_hits": 1,
+            "random": 0.5,
+            "n": 1,
+            "scorers": ["DeBrusk"],
+            "players": [{
+                "pid": 1, "name": "DeBrusk", "team": "EDM", "opp": "SJS", "home": 1,
+                "position": "L", "probability": {"model": 0.28, "ddh_style": 0.22},
+                "pick": True, "scored": 1, "goals": 1,
+            }],
+            "pick": _pick(1, "DeBrusk", 0.28),
+            "method_picks": {
+                "model": _pick(1, "DeBrusk", 0.28),
+                "ddh_style": _pick(1, "DeBrusk", 0.50),
+            },
+            "full_day": {
+                "id": 2,
+                "hit": 0,
+                "pick": _pick(1, "DeBrusk", 0.22),
+                "method_picks": {"model": _pick(1, "DeBrusk", 0.22)},
+                "players": [{
+                    "pid": 1, "name": "DeBrusk", "team": "EDM", "opp": "SJS", "home": 1,
+                    "probability": {"model": 0.22},
+                    "pick": True, "scored": 0, "goals": 0,
+                }],
+            },
+        }],
+        "morning": {
+            "at": "2026-11-22T08:00:00-05:00",
+            "groups": [{
+                "id": 2,
+                "hit": 1,
+                "players": [{"pid": 1, "name": "DeBrusk", "team": "EDM"}],
+                "pick": _pick(1, "DeBrusk", 0.32),
+                "method_picks": {"model": _pick(1, "DeBrusk", 0.32)},
+            }],
+        },
+        "full_day": {
+            "groups": [{
+                "id": 2,
+                "hit": 0,
+                "pick": _pick(1, "DeBrusk", 0.15),
+                "method_picks": {"model": _pick(1, "DeBrusk", 0.15)},
+            }],
+        },
+        "snapshots": [{
+            "time": "2026-11-22T12:00:00-05:00",
+            "added": [],
+            "removed": [],
+            "groups": [{
+                "id": 2,
+                "hit": None,
+                "pick": _pick(1, "DeBrusk", 0.05, model_raw=0.18),
+                "method_picks": {"model": _pick(1, "DeBrusk", 0.05, model_raw=0.18)},
+            }],
+        }],
+    }
+
+
+def _expected(raw):
+    return round(apply_scalar(raw, _cal()), 4)
+
+
+def test_backfill_uses_each_blocks_own_raw(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIMS_NO_CALIBRATION", raising=False)
+    publish = str(tmp_path / "publish")
+    raw = str(tmp_path / "raw")
+    _write_raw(raw)
+    publish_day(publish, _split_day(), as_today=True)
+    lines = []
+    assert backfill(publish, lines.append, raw_dir=raw) == 0
+    saved = json.load(open(os.path.join(publish, "days", "2026-11-22.json")))
+    current = saved["groups"][0]
+    morning = saved["morning"]["groups"][0]
+    overlay = current["full_day"]
+    later = saved["full_day"]["groups"][0]
+    snap = saved["snapshots"][0]["groups"][0]
+    # Current list and the morning block keep different raws.
+    assert current["players"][0]["probability"]["model_raw"] == 0.28
+    assert current["players"][0]["probability"]["model"] == _expected(0.28)
+    assert current["players"][0]["probability"]["ddh_style"] == 0.22
+    assert current["pick"]["model_raw"] == 0.28
+    assert current["pick"]["probability"] == _expected(0.28)
+    assert current["method_picks"]["model"]["probability"] == _expected(0.28)
+    assert current["method_picks"]["ddh_style"]["probability"] == 0.50
+    assert morning["pick"]["model_raw"] == 0.32
+    assert morning["pick"]["probability"] == _expected(0.32)
+    assert morning["method_picks"]["model"]["model_raw"] == 0.32
+    assert morning["method_picks"]["model"]["probability"] == _expected(0.32)
+    assert morning["pick"]["probability"] != current["pick"]["probability"]
+    assert morning["pick"]["pids"] == [1]
+    assert morning["hit"] == 1
+    assert overlay["pick"]["model_raw"] == 0.22
+    assert overlay["pick"]["probability"] == _expected(0.22)
+    assert overlay["players"][0]["probability"]["model"] == _expected(0.22)
+    assert overlay["players"][0]["probability"]["model_raw"] == 0.22
+    assert later["pick"]["probability"] == _expected(0.15)
+    assert later["pick"]["model_raw"] == 0.15
+    # An older block that already stored model_raw ignores its stale probability.
+    assert snap["pick"]["model_raw"] == 0.18
+    assert snap["pick"]["probability"] == _expected(0.18)
+    assert snap["pick"]["probability"] != _expected(0.05)
+    assert published_consistent(saved, _cal())
+    again = []
+    assert backfill(publish, again.append, raw_dir=raw) == 0
+    assert any("unchanged" in line for line in again)
+
+
+def test_consistency_check_covers_snapshots_not_only_top_level():
+    day = _split_day()
+    apply_day(day, _cal())
+    assert published_consistent(day, _cal())
+    # Top-level groups still match. Only the morning block is wrong, which
+    # is the value a current-list lookup would have written.
+    day["morning"]["groups"][0]["pick"]["probability"] = day["groups"][0]["pick"]["probability"]
+    assert published_consistent(day, _cal()) is False
+    day["morning"]["groups"][0]["pick"]["probability"] = _expected(0.32)
+    day["snapshots"][0]["groups"][0]["pick"]["probability"] = _expected(0.28)
+    assert published_consistent(day, _cal()) is False
+    day["snapshots"][0]["groups"][0]["pick"]["probability"] = _expected(0.18)
+    day["groups"][0]["full_day"]["method_picks"]["model"]["probability"] = 0.01
+    assert published_consistent(day, _cal()) is False
+
+
+def test_backfill_refuses_a_mismatched_snapshot(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIMS_NO_CALIBRATION", raising=False)
+    publish = str(tmp_path / "publish")
+    raw = str(tmp_path / "raw")
+    _write_raw(raw)
+    original = _split_day()
+    publish_day(publish, original, as_today=False)
+    before = json.load(open(os.path.join(publish, "days", "2026-11-22.json")))
+
+    real = apply_day
+
+    def twist(day, cal):
+        real(day, cal)
+        day["snapshots"][0]["groups"][0]["pick"]["probability"] = day["groups"][0]["pick"]["probability"]
+        return day
+
+    monkeypatch.setattr("job.calibration.apply_day", twist)
+    lines = []
+    assert backfill(publish, lines.append, raw_dir=raw) == 1
+    assert any("does not match" in line for line in lines)
+    saved = json.load(open(os.path.join(publish, "days", "2026-11-22.json")))
+    assert saved["groups"][0]["players"][0]["probability"]["model"] == before["groups"][0]["players"][0]["probability"]["model"]
+    assert saved["morning"]["groups"][0]["pick"]["probability"] == 0.32
+    assert "model_raw" not in saved["morning"]["groups"][0]["pick"]
+
+
+def test_nan_raw_is_left_unchanged():
+    cal = _cal()
+    out = apply(np.array([float("nan"), 0.30, float("inf")]), cal)
+    assert math.isnan(out[0])
+    assert out[1] == pytest.approx(apply_scalar(0.30, cal))
+    assert math.isfinite(out[2])
+    from job.calibration import _calibrate_pick_block, _calibrate_player
+
+    player = {"pid": 1, "name": "Star", "probability": {"model": 0.30, "model_raw": float("nan")}}
+    assert _calibrate_player(player, cal) is False
+    assert player["probability"]["model"] == 0.30
+    missing = {"pid": 2, "name": "Other", "probability": {"model": float("nan")}}
+    assert _calibrate_player(missing, cal) is False
+    assert "model_raw" not in missing["probability"]
+    assert math.isnan(missing["probability"]["model"])
+    block = {"pids": [1], "name": "Star", "probability": 0.41, "model_raw": float("nan")}
+    assert _calibrate_pick_block(block, cal) is False
+    assert block["probability"] == 0.41
+
+
+def test_shallow_slope_falls_back_to_the_saved_fit(tmp_path, monkeypatch):
+    assert MIN_SLOPE == 0.2
+    raw = str(tmp_path / "raw")
+    _write_raw(raw)
+    old = features.RAW
+    features.RAW = raw
+    monkeypatch.setattr("job.calibration._fit_coefficients", lambda logits, labels: (0.19, 0.0))
+    try:
+        skaters, teams, goalies = features.load()
+        builder = features.FeatureBuilder(skaters, teams, goalies)
+        when = dt.date(2025, 11, 1)
+        assert refit(skaters, builder, when, raw_dir=raw, min_rows=8) is None
+        assert not os.path.exists(os.path.join(raw, "calibration.json"))
+        cal, info = resolve(skaters, builder, when, raw_dir=raw, calibrate=True)
+        assert info["source"] == "saved"
+        assert info["applied"] is True
+        assert cal["a"] == 0.95172
+        monkeypatch.setattr("job.calibration._fit_coefficients", lambda logits, labels: (MIN_SLOPE, -0.01))
+        fitted = refit(skaters, builder, when, raw_dir=raw, min_rows=8)
+        assert fitted is not None
+        assert fitted["a"] == MIN_SLOPE
+    finally:
+        features.RAW = old
+
+
+def test_cron_lock_matches_flock_and_blocks_a_second_holder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = cron_lock_path()
+    assert path == os.path.join(str(tmp_path), "tims-hockey", "logs", "cron.lock")
+    held = acquire_cron_lock()
+    try:
+        blocked = subprocess.run(["flock", "-n", path, "true"], capture_output=True, text=True)
+        assert blocked.returncode != 0
+        with pytest.raises(CalibrationLockError, match="cron.lock is held"):
+            acquire_cron_lock()
+    finally:
+        held.close()
+    opened = subprocess.run(["flock", "-n", path, "true"], capture_output=True, text=True)
+    assert opened.returncode == 0
+    proc = subprocess.Popen(["flock", path, "sleep", "30"])
+    try:
+        caught = False
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            try:
+                extra = acquire_cron_lock()
+            except CalibrationLockError:
+                caught = True
+                break
+            else:
+                extra.close()
+                time.sleep(0.05)
+        assert caught
+        with pytest.raises(CalibrationLockError):
+            acquire_cron_lock()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_backfill_command_fails_while_the_cron_lock_is_held(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIMS_NO_CALIBRATION", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    publish = str(tmp_path / "publish")
+    raw_dir = str(tmp_path / "raw")
+    _write_raw(raw_dir)
+    day = _split_day()
+    publish_day(publish, day, as_today=True)
+    held = acquire_cron_lock()
+    try:
+        code = run([
+            "--publish", publish,
+            "--raw", raw_dir,
+            "--backfill-calibration",
+            "--no-refresh",
+        ])
+        assert code == 1
+    finally:
+        held.close()
+    saved = json.load(open(os.path.join(publish, "days", "2026-11-22.json")))
+    assert saved["morning"]["groups"][0]["pick"]["probability"] == 0.32
+    assert "model_raw" not in saved["groups"][0]["players"][0]["probability"]
+    code = run([
+        "--publish", publish,
+        "--raw", raw_dir,
+        "--backfill-calibration",
+        "--no-refresh",
+    ])
+    assert code == 0
+    saved = json.load(open(os.path.join(publish, "days", "2026-11-22.json")))
+    assert saved["morning"]["groups"][0]["pick"]["model_raw"] == 0.32
+    assert saved["morning"]["groups"][0]["pick"]["probability"] == _expected(0.32)
+    assert saved["groups"][0]["players"][0]["probability"]["model"] == _expected(0.28)

@@ -156,10 +156,13 @@ removed, the day stores a snapshot and the current picks are scored again.
 `--no-calibration` and `TIMS_NO_CALIBRATION=1` publish the raw logistic
 probabilities. Otherwise the job refits `model/raw/calibration.json` from
 the local box scores (games strictly before the slate, at least 3000).
+A fitted slope below 0.2 is discarded and the saved fit is used instead.
 That file is gitignored. If the refit cannot run, the job uses it, then
 `model/data/calibration.json`, then the raw probability. Days already
-published are updated with `--backfill-calibration`, which does not change
-picks, grades, or order. See `deploy/README.md`.
+published are updated with `--backfill-calibration`, which calibrates each
+pick block from its own raw value and does not change picks, grades, or
+order. The command takes `logs/cron.lock` and exits 1 if cron holds it.
+See `deploy/README.md` for the backup and the deploy commands.
 
 The run refreshes NHL results and grades every unfinished published day
 before it asks for today's lists. Exit 0 is a full success. Exit 1 is a
