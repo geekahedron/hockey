@@ -208,6 +208,8 @@ def set_method_picks(group):
             "hit": group.get("hit"),
             "top3_hits": group.get("top3_hits"),
         }
+        if "model_raw" in stored:
+            picks["model"]["model_raw"] = stored.get("model_raw")
     estimated = [
         player for player in players
         if isinstance((player.get("probability") or {}).get("ddh_style"), (int, float))

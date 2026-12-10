@@ -22,7 +22,7 @@ function grab(name) {
 }
 
 const names = [
-  "pct", "pOf", "torontoClock", "torontoGameTime", "pickPids", "playerForPick", "startIso", "submitRule", "availableAt",
+  "pct", "pOf", "rankP", "torontoClock", "torontoGameTime", "pickPids", "playerForPick", "startIso", "submitRule", "availableAt",
   "torontoMinutes", "playoffSlate", "listSize", "modelTop", "chosenTop", "pickStartsSoon",
   "slateChance", "allGamesStarted", "submitAdvice"
 ];

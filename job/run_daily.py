@@ -21,7 +21,9 @@ missing NHL start times on that file.
 The run refreshes NHL results and grades every unfinished published day
 before it asks Tims for today. A graded day is graded again while a stored
 pick still has no hit. That pass locks the pick at game start from the
-latest list, then scores it. The model itself is unchanged.
+latest list, then scores it. The frozen model is unchanged. Published
+model probabilities are Platt-scaled afterward; rank order stays on the
+raw score. TIMS_NO_CALIBRATION=1 or --no-calibration skips that step.
 """
 import argparse
 import datetime as dt
@@ -166,6 +168,24 @@ def parse_args(argv):
         help=(
             "Rewrite method labels on published days and rebuild season.json, "
             "including the year-to-date charts. Does not rescore and does not use the network."
+        ),
+    )
+    parser.add_argument(
+        "--no-calibration",
+        action="store_true",
+        help=(
+            "Publish the raw logistic probabilities. "
+            "TIMS_NO_CALIBRATION=1 does the same."
+        ),
+    )
+    parser.add_argument(
+        "--backfill-calibration",
+        action="store_true",
+        help=(
+            "Adjust model probabilities already in the publish directory "
+            "from each block's own raw value. Keeps picks, grades, and "
+            "player order. Takes ~/tims-hockey/logs/cron.lock and exits 1 "
+            "if that lock is held. Does not read Tims."
         ),
     )
     parser.add_argument("--log", help="Append-only log file, outside the publish dir and the web root")
@@ -452,6 +472,21 @@ def run(argv=None, get_json=None, tims_source=None):
             )
             return 1 if failed else 0
 
+        if args.backfill_calibration:
+            from job.calibration import CalibrationLockError
+            from job.calibration import acquire_cron_lock
+            from job.calibration import backfill as backfill_calibration
+            try:
+                lock = acquire_cron_lock()
+            except CalibrationLockError as exc:
+                log("calibration backfill refused: %s" % exc)
+                return 1
+            try:
+                failed = backfill_calibration(publish_dir, log, raw_dir)
+            finally:
+                lock.close()
+            return 1 if failed else 0
+
         if not args.no_refresh:
             added = refresh(when, raw_dir, get_json=getter, log=log)
             log("nhl refresh +%d games into %s" % (added, raw_dir))
@@ -521,7 +556,22 @@ def run(argv=None, get_json=None, tims_source=None):
                     groups,
                     schedule_map(schedule_payload),
                     clone_fetch=_clone_fetcher(getter, raw_dir, log=log),
+                    calibrate=False if args.no_calibration else None,
                 )
+                cal_info = scored.get("calibration") or {}
+                log(
+                    "calibration %s source=%s applied=%s a=%s b=%s"
+                    % (
+                        when.isoformat(),
+                        cal_info.get("source"),
+                        cal_info.get("applied"),
+                        cal_info.get("a"),
+                        cal_info.get("b"),
+                    )
+                )
+                if cal_info.get("error"):
+                    log("calibration %s %s" % (when.isoformat(), cal_info.get("error")))
+                    cal_info.pop("error", None)
                 observed = stamp_toronto()
                 existing = load_day(publish_dir, when.isoformat())
                 if existing is not None and existing.get("status") == "no_games":

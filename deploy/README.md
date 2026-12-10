@@ -7,7 +7,9 @@ files plus that JSON. Nothing here submits a Tims pick.
 The host is Python 3.9.25. The virtualenv is already at `~/tims-venv`
 (numpy 2.0.2, pandas 2.3.3, sklearn 1.6.1). The daily runner scores the
 logistic model with `model/logistic_json.py` (numpy and pandas, not the
-joblib file). The two extra methods use numpy only (`clones/`).
+joblib file). Published model percentages are then Platt-scaled. The fit
+uses sklearn when it imports, which this venv has, and does not load the
+joblib pipeline. The two extra methods use numpy only (`clones/`).
 
 ## Layout
 
@@ -127,6 +129,77 @@ point `--groups` at a file inside `public_html`.
 
 Manual publish of the page itself, after a code change, is the three-file
 `cp` above. The cron does not copy HTML.
+
+## Calibration
+
+No crontab change. The existing `job/cron_run.sh` line stays. Each scoring
+run refits Platt parameters on this season's skater-games strictly before
+the slate date, using the box scores already in `model/raw/`. The first run
+after this deploy scores those games once (on the order of a minute on
+shared hosting) and writes two gitignored files:
+
+```
+~/tims-hockey/model/raw/calibration_cache.json   per-game raw probabilities
+~/tims-hockey/model/raw/calibration.json         last successful fit
+```
+
+Later runs only score games that are not in the cache. The first run
+after the deploy scores the whole season once, so that invocation is
+slower than a list check. Neither file is rsynced.
+`model/data/calibration.json` in the checkout is the fallback (fit before
+2026-12-10, a=0.95172, b=0.01926) and is not overwritten.
+
+If a refit fails, the fitted slope is below 0.2, or the archive has fewer
+than 3000 current-season skater-games before the slate, the job uses the
+host file, then the repo file, then the raw probability. The page still
+publishes. Set
+`TIMS_NO_CALIBRATION=1` in the cron environment to skip the adjustment.
+`web/refresh.php` forwards that variable when the page starts a run.
+
+Players are ordered and picked by the raw score (`probability.model_raw`).
+`probability.model` is the adjusted percentage. Rank order does not change.
+
+Days already in `publish/` are not rescored when the lists are unchanged.
+After `git pull`, run this once so those files pick up the adjustment.
+Each pick block (the current list, the morning list, full day, and any
+other snapshot) is calibrated from its own stored raw (`model_raw`, or
+that block's stored model value when an older block has no `model_raw`).
+The raw is written back beside the calibrated value. Picks, hits, and
+player order stay. It does not read Tims and it does not open `data/seasons/`.
+
+The command takes `~/tims-hockey/logs/cron.lock` with the same non-blocking
+flock as `job/cron_run.sh`. If cron holds the lock, the command exits 1,
+writes nothing, and logs that the lock is held. Wait for that run to
+finish and start the command again. While the backfill holds the lock,
+cron logs `skip busy` and leaves the tree alone.
+
+Back up the publish tree and the public copy first. That archive is the
+rollback if the backfill should be undone.
+
+```
+cd ~/tims-hockey
+git pull
+mkdir -p "$HOME/backups"
+stamp=$(date +%Y%m%d-%H%M%S)
+tar -czf "$HOME/backups/hockey-before-calibration-$stamp.tar.gz" \
+  -C "$HOME" \
+  tims-hockey/publish \
+  public_html/tools/hockey/data
+~/tims-venv/bin/python job/run_daily.py \
+  --publish ~/tims-hockey/publish \
+  --backfill-calibration \
+  --no-refresh \
+  --log ~/tims-hockey/logs/backfill-calibration.log
+rsync -a --delete --exclude '/seasons/' ~/tims-hockey/publish/ ~/public_html/tools/hockey/data/
+cp ~/tims-hockey/web/index.html ~/tims-hockey/web/app.js \
+   ~/tims-hockey/web/mix.js ~/tims-hockey/web/style.css \
+   ~/tims-hockey/web/refresh.php \
+   ~/public_html/tools/hockey/
+```
+
+The cron does not copy HTML. To put a newer host fit into git, copy
+`model/raw/calibration.json` over `model/data/calibration.json` and commit
+it. The live site does not need that commit.
 
 ## Names and season charts
 

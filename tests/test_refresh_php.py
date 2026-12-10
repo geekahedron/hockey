@@ -22,6 +22,7 @@ def test_refresh_script_stays_read_only():
     assert 'hockey_respond($status, $toronto)' in text
     assert 'hockey_respond("no_games", $shown)' not in text
     assert "TIMS_ENV" in text
+    assert "TIMS_NO_CALIBRATION" in text
     assert "escapeshellarg" in text
     assert "SubmitHockey" not in text
     assert "REFRESH_TOKEN" not in text

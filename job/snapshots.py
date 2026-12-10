@@ -228,6 +228,8 @@ def _copy_block(block):
         "hit": None,
         "top3_hits": None,
     }
+    if "model_raw" in block:
+        copied["model_raw"] = block.get("model_raw")
     if "rank" in block:
         copied["rank"] = block.get("rank")
     if "goals_per_game" in block:
@@ -330,11 +332,20 @@ def note_seen(existing, when, schedule=None):
     return day
 
 
-def _model_prob(player):
+def _published_model_prob(player):
+    """The probability the page shows. Calibrated when calibration ran."""
     value = (player.get("probability") or {}).get("model")
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return None
+
+
+def _model_prob(player):
+    """Rank key. The raw score when the day stored one, else the published value."""
+    raw = (player.get("probability") or {}).get("model_raw")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    return _published_model_prob(player)
 
 
 def _retie(players):
@@ -366,14 +377,19 @@ def _retie(players):
         _pid(player),
     ))
     players[:] = listed + [player for player in players if not _available(player)]
-    return {
+    shown = _published_model_prob(tied[0])
+    raw = _model_prob(tied[0])
+    block = {
         "pids": [_pid(player) for player in tied],
         "name": " / ".join(player.get("name") or "" for player in tied),
         "team": tied[0].get("team"),
         "opp": tied[0].get("opp"),
         "home": tied[0].get("home"),
-        "probability": best,
+        "probability": best if shown is None else shown,
     }
+    if raw is not None:
+        block["model_raw"] = raw
+    return block
 
 
 def _rerank_goals(players):
@@ -618,6 +634,7 @@ def _pickable_at(player, moment, at_whistle=False):
 
 
 def _method_value(player, method_id):
+    """Published value. Model probabilities here are the calibrated number."""
     if method_id == "hch_style":
         value = (player.get("rank") or {}).get("hch_style")
         if isinstance(value, int):
@@ -625,21 +642,30 @@ def _method_value(player, method_id):
         return None
     field = "model" if method_id == "model" else method_id
     value = (player.get("probability") or {}).get(field)
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return None
+
+
+def _rank_value(player, method_id):
+    """Sort key. The model ranks on the raw score when that was stored."""
+    if method_id == "model":
+        ranked = _model_prob(player)
+        if ranked is not None:
+            return ranked
+    return _method_value(player, method_id)
 
 
 def _order_method(players, method_id):
     ranked = []
     for player in players:
-        if _method_value(player, method_id) is not None:
+        if _rank_value(player, method_id) is not None:
             ranked.append(player)
     if method_id == "hch_style":
-        ranked.sort(key=lambda player: (_method_value(player, method_id), _pid(player)))
+        ranked.sort(key=lambda player: (_rank_value(player, method_id), _pid(player)))
     else:
         ranked.sort(key=lambda player: (
-            -_method_value(player, method_id), player.get("name") or "", _pid(player)
+            -_rank_value(player, method_id), player.get("name") or "", _pid(player)
         ))
     return ranked
 
@@ -648,8 +674,8 @@ def _leaders(players, method_id):
     ranked = _order_method(players, method_id)
     if not ranked:
         return []
-    best = _method_value(ranked[0], method_id)
-    return [player for player in ranked if _method_value(player, method_id) == best]
+    best = _rank_value(ranked[0], method_id)
+    return [player for player in ranked if _rank_value(player, method_id) == best]
 
 
 def _pick_block(leaders, method_id, top, locked, locked_at):
@@ -685,6 +711,10 @@ def _pick_block(leaders, method_id, top, locked, locked_at):
     }
     if first.get("start"):
         block["start"] = first["start"]
+    if method_id == "model":
+        raw = _model_prob(first)
+        if raw is not None:
+            block["model_raw"] = raw
     if method_id == "hch_style":
         block["rank"] = _method_value(first, method_id)
         block["goals_per_game"] = (first.get("style") or {}).get("goals_per_game")
@@ -801,6 +831,8 @@ def apply_timeline(day, when, schedule=None):
                 "locked": model_locked,
                 "locked_at": model_block.get("locked_at"),
             }
+            if "model_raw" in model_block:
+                group["pick"]["model_raw"] = model_block.get("model_raw")
             if model_block.get("start"):
                 group["pick"]["start"] = model_block["start"]
             group["pick_locked"] = model_locked

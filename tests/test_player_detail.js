@@ -110,6 +110,17 @@ const sections = context.inputSections(removed, methods);
 assertEqual(sections.length, 3, "three methods");
 assertEqual(sections[0].title, "Logistic model (player form + matchup)", "model title");
 assertEqual(sections[0].result, "18.2%", "model probability");
+if (sections[0].note.indexOf("this season's scoring rate") < 0) {
+  throw new Error("model note should say the percentage is adjusted to this season");
+}
+assertEqual(sections[0].rows.some(function (row) { return row.label === "Before season adjustment"; }), false, "no raw score on an uncalibrated player");
+const adjusted = context.inputSections({
+  name: "Adjusted",
+  probability: {model: 0.1119, model_raw: 0.1},
+  inputs: {model: {p_base: 0.1}}
+}, methods);
+assertEqual(adjusted[0].result, "11.2%", "calibrated probability");
+assertEqual(valueOf(adjusted[0].rows, "Before season adjustment"), "10.0%", "raw score");
 assertEqual(valueOf(sections[0].rows, "Poisson baseline probability"), "0.12", "baseline");
 assertEqual(valueOf(sections[0].rows, "Log of shrunk goals per 60"), "-1.5", "log goals");
 assertEqual(valueOf(sections[0].rows, "Shrunk shots per 60 minutes"), "not recorded", "missing rate");

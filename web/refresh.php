@@ -277,6 +277,10 @@ function hockey_run_publish($root, $publish)
         "HOME" => hockey_home() !== "" ? hockey_home() : $root,
         "PATH" => getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin",
     );
+    $noCalibration = getenv("TIMS_NO_CALIBRATION");
+    if ($noCalibration !== false && $noCalibration !== "") {
+        $env["TIMS_NO_CALIBRATION"] = $noCalibration;
+    }
     $spec = array(0 => array("pipe", "r"), 1 => array("pipe", "w"), 2 => array("pipe", "w"));
     $pipes = array();
     $proc = proc_open($cmd, $spec, $pipes, $root, $env);

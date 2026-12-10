@@ -175,6 +175,13 @@
     return typeof value === "number" ? value : null;
   }
 
+  function rankProbability(player, methodId) {
+    if (methodId === "model" && player && player.probability && typeof player.probability.model_raw === "number") {
+      return player.probability.model_raw;
+    }
+    return probabilityOf(player, methodId);
+  }
+
   function probabilityMethods(methods) {
     return (methods || []).filter(function (method) {
       return method && method.id !== "custom" && method.kind !== "rank";
@@ -299,8 +306,8 @@
       });
     }
     tied.sort(function (a, b) {
-      var pa = probabilityOf(a, "model");
-      var pb = probabilityOf(b, "model");
+      var pa = rankProbability(a, "model");
+      var pb = rankProbability(b, "model");
       if (pa == null && pb == null) return String(a.name).localeCompare(String(b.name));
       if (pa == null) return 1;
       if (pb == null) return -1;
@@ -309,7 +316,7 @@
     });
     var winner = tied[0];
     var same = tied.filter(function (player) {
-      return probabilityOf(player, "model") === probabilityOf(winner, "model");
+      return rankProbability(player, "model") === rankProbability(winner, "model");
     });
     var pids = same.map(function (player) { return player.pid; });
     return {
@@ -475,7 +482,7 @@
       var rank = player.rank && player.rank[methodId];
       return typeof rank === "number" ? rank : null;
     }
-    return probabilityOf(player, methodId);
+    return rankProbability(player, methodId);
   }
 
   function chooseGroup(day, group, config, methods, whenMs) {
