@@ -16,5 +16,9 @@
 #
 # Create the log directory once: mkdir -p "$HOME/tims-hockey/logs"
 # Make the wrapper executable: chmod +x "$HOME/tims-hockey/job/cron_run.sh"
+#
+# Calibration is on. No crontab change is required for it. To publish the
+# raw logistic probabilities, set TIMS_NO_CALIBRATION=1 in this job's
+# environment. The schedule below stays the same.
 
 */5 * * * * $HOME/tims-hockey/job/cron_run.sh

@@ -4,13 +4,16 @@ Public page for [geekahedron.com/tools/hockey/](https://geekahedron.com/tools/ho
 
 The goal model in `model/` is frozen. `model/logistic_json.py` plus
 `model/data/logistic.json` is the numpy-only export of that logistic
-pipeline. This tool does not change features, training, or the scoring math.
-See `model/README.md` for how the model was built.
+pipeline. This tool does not change features, training, or that scoring math.
+Published model percentages are adjusted afterward so they match this
+season's scoring rate. See `model/README.md` for how the model was built.
 
 The page shows three methods, named for what they use:
 
 - **Logistic model (player form + matchup)**. Shrunk goals, shots, and ice
   time, plus the opponent, home or away, and rest. This is the frozen model.
+  The percentage is adjusted to this season's scoring rate. Player order
+  follows the unadjusted score.
 - **Scoring-rate estimate**. Even-strength and power-play scoring rates times
   expected ice time, adjusted for the opponent, home or away, and rest.
 - **Goals per game**. This season's goals per game, highest first.
@@ -85,12 +88,17 @@ One run:
    pending until each of its teams is `OFF` or `FINAL`. This happens before
    today's lists are requested, so a missing slate cannot block yesterday.
 4. Scores every available player with `logistic_json.predict_proba`. The
-   joblib pipeline is not loaded. It then adds the scoring-rate estimate and
-   the goals-per-game ranking from public NHL season totals
+   joblib pipeline is not loaded. It then adjusts those probabilities with
+   Platt scaling, `sigmoid(a * logit(p) + b)`, fit on this season's
+   skater-games strictly before the slate date. Players are sorted and
+   picked by the raw probability (`probability.model_raw`). The page shows
+   the adjusted value (`probability.model`). It then adds the scoring-rate
+   estimate and the goals-per-game ranking from public NHL season totals
    (`clones/`, numpy only). Those totals stop at the day before the slate.
    The logistic probabilities, the model pick, and the player order are
-   computed first and are not rewritten. If Tims has not posted today's
-   lists, `today.json` stays on the previous slate and the process exits 75.
+   computed first and are not rewritten by the other methods. If Tims has
+   not posted today's lists, `today.json` stays on the previous slate and
+   the process exits 75.
 5. Writes `today.json` when today's lists were scored. The first lists are
    the morning picks. A later check that adds or removes players appends a
    snapshot. Anyone missing from a check is off the list. A player is also
@@ -137,12 +145,21 @@ The Tims adapter also accepts the `pickGroups` shape in
 and are not scored.
 
 Flags: `--date`, `--groups`, `--publish`, `--raw`, `--no-refresh`,
-`--no-grade`, `--rescore`, `--backfill-clones`, `--backfill-starts`,
+`--no-grade`, `--rescore`, `--no-calibration`, `--backfill-calibration`,
+`--backfill-clones`, `--backfill-starts`,
 `--backfill-inputs`, `--backfill-absence`, `--relabel`, `--log`. A graded
 day is not scored again. `--rescore` recomputes a slate that is still pending.
 A still-pending day is graded if its games are final. If the available
 players are unchanged, the current picks stay. If players were added or
 removed, the day stores a snapshot and the current picks are scored again.
+
+`--no-calibration` and `TIMS_NO_CALIBRATION=1` publish the raw logistic
+probabilities. Otherwise the job refits `model/raw/calibration.json` from
+the local box scores (games strictly before the slate, at least 3000).
+That file is gitignored. If the refit cannot run, the job uses it, then
+`model/data/calibration.json`, then the raw probability. Days already
+published are updated with `--backfill-calibration`, which does not change
+picks, grades, or order. See `deploy/README.md`.
 
 The run refreshes NHL results and grades every unfinished published day
 before it asks for today's lists. Exit 0 is a full success. Exit 1 is a

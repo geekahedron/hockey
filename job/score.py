@@ -4,6 +4,11 @@ Probabilities come from model/logistic_json.py (numpy only). The joblib
 pipeline is not loaded. Feature construction is features.FeatureBuilder;
 this module does not change those formulas.
 
+Published model probabilities are then Platt-scaled (job/calibration.py).
+Players are still sorted and picked by the raw probability, which is kept
+on probability.model_raw. probability.model is the calibrated value the
+page shows. TIMS_NO_CALIBRATION=1 or calibrate=False skips that step.
+
 Published players carry a probability object keyed by method id. "model"
 is the frozen logistic probability. "ddh_style" is the scoring-rate estimate
 (also a probability). The goals-per-game ranking lives on ``rank.hch_style``
@@ -36,9 +41,9 @@ METHODS = [
         "label": "Logistic model (player form + matchup)",
         "kind": "probability",
         "description": (
-            "Probability of at least one non-shootout goal. "
-            "Shrunk player goals, shots, and ice time, plus the opponent, "
-            "home or away, and rest."
+            "Probability of at least one non-shootout goal, adjusted to "
+            "this season's scoring rate. Shrunk player goals, shots, and "
+            "ice time, plus the opponent, home or away, and rest."
         ),
     },
     {
@@ -101,7 +106,7 @@ def _round_prob(value):
     return round(float(value), 4)
 
 
-def score_groups(when, groups, schedule, clone_fetch=None):
+def score_groups(when, groups, schedule, clone_fetch=None, calibrate=None):
     """Return a pending day document. ``schedule`` is abbrev -> 1/0.
 
     Players marked unavailable are left out. A player with no team or
@@ -112,6 +117,7 @@ def score_groups(when, groups, schedule, clone_fetch=None):
     not read back from those rows. Omit ``clone_fetch`` to publish the model
     only (tests of the frozen path). The daily runner always passes one.
     """
+    import numpy as np
     import pandas as pd
     import features
     import logistic_json
@@ -149,13 +155,21 @@ def score_groups(when, groups, schedule, clone_fetch=None):
             rows.append(feat)
             meta.append((int(group["id"]), player, home, position))
 
-    probs = []
+    raw = np.array([], dtype=float)
     if rows:
         frame = pd.DataFrame(rows)
-        probs = logistic_json.predict_proba(frame)[:, 1]
+        raw = logistic_json.predict_proba(frame)[:, 1]
+
+    from job.calibration import apply as apply_calibration
+    from job.calibration import resolve, summary
+
+    cal, info = resolve(
+        skaters, builder, when, raw_dir=features.RAW, calibrate=calibrate
+    )
+    published = apply_calibration(raw, cal) if cal is not None else raw
 
     by_group = {}
-    for (gid, player, home, position), prob, feat in zip(meta, probs, rows):
+    for (gid, player, home, position), raw_p, pub_p, feat in zip(meta, raw, published, rows):
         by_group.setdefault(gid, []).append({
             "pid": int(player["nhlPlayerId"]),
             "name": player.get("fullName") or "",
@@ -163,7 +177,10 @@ def score_groups(when, groups, schedule, clone_fetch=None):
             "opp": player.get("opponent"),
             "home": int(home),
             "position": position,
-            "probability": {"model": _round_prob(prob)},
+            "probability": {
+                "model": _round_prob(pub_p),
+                "model_raw": _round_prob(raw_p),
+            },
             "inputs": {"model": model_inputs(feat)},
             "pick": False,
             "scored": None,
@@ -174,7 +191,11 @@ def score_groups(when, groups, schedule, clone_fetch=None):
     for group in groups.get("groups") or []:
         gid = int(group["id"])
         players = by_group.get(gid, [])
-        players.sort(key=lambda row: (-row["probability"]["model"], row["name"], row["pid"]))
+        # Rank on the raw score. Calibration is monotone, and rounding the
+        # calibrated value must not change who is first.
+        players.sort(key=lambda row: (
+            -row["probability"]["model_raw"], row["name"], row["pid"]
+        ))
         group_docs.append(_pending_group(gid, players))
 
     day = {
@@ -187,6 +208,7 @@ def score_groups(when, groups, schedule, clone_fetch=None):
         "methods": [dict(item) for item in METHODS],
         "groups": group_docs,
         "skipped": skipped,
+        "calibration": summary(cal, info),
     }
     if clone_fetch is not None:
         from clones.live_features import CoverageError
@@ -220,11 +242,20 @@ def _pending_group(gid, players):
     }
 
 
+def _rank_key(player):
+    """Raw score when calibration stored one. Older rows only have model."""
+    bag = player.get("probability") or {}
+    raw = bag.get("model_raw")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return raw
+    return bag.get("model")
+
+
 def _pick_block(players):
     if not players:
         return None
-    best = players[0]["probability"]["model"]
-    tied = [p for p in players if p["probability"]["model"] == best]
+    best = _rank_key(players[0])
+    tied = [p for p in players if _rank_key(p) == best]
     for player in players:
         player["pick"] = player in tied
     names = " / ".join(p["name"] for p in tied)
@@ -234,5 +265,5 @@ def _pick_block(players):
         "team": tied[0]["team"],
         "opp": tied[0]["opp"],
         "home": tied[0]["home"],
-        "probability": best,
+        "probability": tied[0]["probability"]["model"],
     }

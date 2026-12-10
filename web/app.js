@@ -663,6 +663,16 @@
     return typeof v === "number" ? v : null;
   }
 
+  // The page shows the calibrated probability. Order and the pick follow
+  // the raw model score when the day stored one, so calibration cannot
+  // change who ranks first.
+  function rankP(player, method) {
+    if (method === "model" && player && player.probability && typeof player.probability.model_raw === "number") {
+      return player.probability.model_raw;
+    }
+    return pOf(player, method);
+  }
+
   function methodMeta(doc) {
     var rules = mixApi();
     if (state.method === "aggregate" && rules) return rules.AGGREGATE;
@@ -750,8 +760,8 @@
         if (ra !== rb) return ra - rb;
         return a.pid - b.pid;
       }
-      var pa = pOf(a, method);
-      var pb = pOf(b, method);
+      var pa = rankP(a, method);
+      var pb = rankP(b, method);
       if (pa == null && pb == null) return a.name < b.name ? -1 : 1;
       if (pa == null) return 1;
       if (pb == null) return -1;
@@ -770,7 +780,7 @@
     var best = null;
     (players || []).forEach(function (p) {
       if (!isAvailable(p) || isOffRoster(p)) return;
-      var v = kind === "rank" ? rankOf(p, method) : pOf(p, method);
+      var v = kind === "rank" ? rankOf(p, method) : rankP(p, method);
       if (v == null) return;
       if (best == null || (kind === "rank" ? v < best : v > best)) best = v;
     });
@@ -800,7 +810,7 @@
     if (!isAvailable(player) || isOffRoster(player)) return false;
     if (mode === "past") return isStoredPick(player, group, method);
     var best = bestOf(players, method, kind);
-    var v = kind === "rank" ? rankOf(player, method) : pOf(player, method);
+    var v = kind === "rank" ? rankOf(player, method) : rankP(player, method);
     if (best == null) return isStoredPick(player, group, method);
     return v === best;
   }
@@ -1198,6 +1208,15 @@
       });
       return rows;
     }
+    function adjustmentRows() {
+      var bag = player.probability || {};
+      if (typeof bag.model_raw !== "number" || bag.model_raw === bag.model) return [];
+      return [{
+        group: "Season adjustment",
+        label: "Before season adjustment",
+        value: (bag.model_raw * 100).toFixed(1) + "%"
+      }];
+    }
     function estimateRows() {
       var seasons = [
         ["cur", "This season"],
@@ -1277,8 +1296,8 @@
           title: method.label || "Logistic model (player form + matchup)",
           resultLabel: "Probability",
           result: probabilityText(method),
-          note: "These are the values the model reads. It also takes the log of the rate fields, and log1p of the game counts in place of the raw counts.",
-          rows: modelRows()
+          note: "These are the values the model reads. It also takes the log of the rate fields, and log1p of the game counts in place of the raw counts. The percentage is adjusted to this season's scoring rate. List order follows the model score from before that adjustment.",
+          rows: modelRows().concat(adjustmentRows())
         };
       }
       return {
@@ -1644,13 +1663,15 @@
 
   function modelTop(group, now, methodId) {
     var best = null;
+    var id = methodId || "model";
     (group.players || []).forEach(function (player) {
       if (!availableAt(player, now)) return;
-      var prob = pOf(player, methodId || "model");
-      if (prob == null) return;
+      var rank = rankP(player, id);
+      var shown = pOf(player, id);
+      if (rank == null || shown == null) return;
       var name = String(player.name || "");
-      if (!best || prob > best.prob || (prob === best.prob && name < best.name)) {
-        best = {prob: prob, name: name, player: player};
+      if (!best || rank > best.rank || (rank === best.rank && name < best.name)) {
+        best = {prob: shown, rank: rank, name: name, player: player};
       }
     });
     return best;
