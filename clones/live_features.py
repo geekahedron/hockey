@@ -168,6 +168,17 @@ def latest_complete_pull(raw_dir, feed):
     return day, rows
 
 
+def _sort_for(path):
+    """Compact JSON sort the stats/rest API accepts for ``path``.
+
+    Since 2026-12-17 the API requires a sort parameter and only accepts
+    certain keys: playerId for the aggregate skater reports, teamId for the
+    per-game team report.
+    """
+    key = "teamId" if path.startswith("team/") else "playerId"
+    return json.dumps([{"property": key, "direction": "ASC"}], separators=(",", ":"))
+
+
 def _paged_rows(path, cayenne, fetch, is_aggregate, log=None):
     """Page a stats/rest report. Return (rows, total, complete).
 
@@ -183,6 +194,7 @@ def _paged_rows(path, cayenne, fetch, is_aggregate, log=None):
             "isGame": "true",
             "limit": PAGE_SIZE,
             "start": start,
+            "sort": _sort_for(path),
             "cayenneExp": cayenne,
         })
         url = "%s/%s?%s" % (STATS, path, query)
@@ -281,7 +293,10 @@ def _range(year, end=None):
     previous calendar day so that night's games are not in the totals.
     """
     cap = end or ("%d-07-31" % (year + 1))
-    return 'gameDate>="%d-08-01" and gameDate<="%s" and gameTypeId=2' % (year, cap)
+    if len(cap) == 10:
+        cap = cap + " 23:59:59"
+    # Canonical clause order required by the stats/rest API since 2026-12-17.
+    return 'gameDate<="%s" and gameDate>="%d-08-01" and gameTypeId=2' % (cap, year)
 
 
 def skater_totals(year, end=None, cache=None, fetch=None, raw_dir=None, log=None):
