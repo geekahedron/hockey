@@ -113,3 +113,45 @@ def test_finished_prior_season_is_not_rescanned(tmp_path):
     calls["n"] = 0
     refresh(dt.date(2026, 1, 15), str(tmp_path), get_json, lambda args: {}, seasons=[2024])
     assert calls["n"] == 0
+
+
+def test_time_on_ice_failure_is_logged_and_refresh_continues(tmp_path):
+    def get_json(url):
+        if "/score/" in url:
+            day = url.rsplit("/", 1)[-1]
+            if day == "2025-10-08":
+                return {"games": [{
+                    "id": 2025020001, "gameType": 2, "gameState": "OFF",
+                    "homeTeam": {"abbrev": "EDM"}, "awayTeam": {"abbrev": "SJS"},
+                }]}
+            return {"games": []}
+        if url.endswith("/boxscore"):
+            return _boxscore()
+        return None
+
+    stored = {"2025020001_1": [1, 2, 3]}
+    toi_path = os.path.join(str(tmp_path), "toi_2025.json")
+    with open(toi_path, "w") as handle:
+        json.dump(stored, handle)
+
+    def broken_window(args):
+        raise RuntimeError("https://api.nhle.com/stats/rest/en/skater/timeonice")
+
+    logs = []
+    added = refresh(
+        dt.date(2025, 10, 10), str(tmp_path), get_json, broken_window,
+        seasons=[2025], log=logs.append,
+    )
+    assert added == 1
+    assert json.load(open(toi_path)) == stored
+    assert any(line.startswith("warning: time-on-ice refresh 2025 failed") for line in logs)
+
+    # The next run re-reads the same span and fills the gap once the feed answers.
+    added = refresh(
+        dt.date(2025, 10, 10), str(tmp_path), get_json,
+        lambda args: {"2025020001_8478402": [80, 1120, 0]}, seasons=[2025],
+    )
+    assert added == 0
+    toi = json.load(open(toi_path))
+    assert toi["2025020001_8478402"] == [80, 1120, 0]
+    assert toi["2025020001_1"] == [1, 2, 3]
