@@ -177,10 +177,25 @@ def _refresh_season(year, before, raw_dir, get_json, toi_window, compact, log):
     if span_end >= start:
         toi_path = os.path.join(raw_dir, "toi_%d.json" % year)
         toi = _read_json(toi_path, {})
-        fresh = toi_window((year, start.isoformat(), span_end.isoformat())) or {}
-        toi.update(fresh)
-        _atomic_json(toi_path, toi)
-    if not current and stop >= _season_end(year):
+        try:
+            fresh = toi_window((year, start.isoformat(), span_end.isoformat())) or {}
+        except Exception as exc:
+            # Time-on-ice splits only feed PP/EV/SH features. Keep the stored
+            # file and carry on so picks and grades still publish; the next
+            # run re-reads this span (start is the last stored game minus a
+            # day) and fills the gap once the feed answers again.
+            log(
+                'warning: time-on-ice refresh %d failed (%s: %s); keeping stored toi_%d.json'
+                % (year, type(exc).__name__, exc, year)
+            )
+            toi_ok = False
+        else:
+            toi.update(fresh)
+            _atomic_json(toi_path, toi)
+            toi_ok = True
+    else:
+        toi_ok = True
+    if not current and stop >= _season_end(year) and toi_ok:
         state["complete"] = True
         _atomic_json(scan_path, state)
     log("refresh %d: +%d games" % (year, len(new_lines)))
